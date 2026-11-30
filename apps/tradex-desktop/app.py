@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from zoneinfo import ZoneInfo
 
 # Prefer IPv4 to avoid macOS LibreSSL IPv6 timeout on Google Sheets API
@@ -206,13 +206,21 @@ def extract_rows(index: dict[str, Any]) -> list[dict[str, Any]]:
     is_commodity = "groww.in/commodities/options/" in url
     if "groww.in/options/" in url or is_commodity:
         slug = urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
+        configured_expiry = str(index.get("selected_expiry", "")).strip() or None
+        if is_commodity and configured_expiry:
+            try:
+                if configured_expiry < datetime.now(MARKET_TIMEZONE).date().isoformat():
+                    log_event(f"{name}: configured expiry {configured_expiry} has passed; selecting the current Groww expiry", "warning")
+                    configured_expiry = None
+            except ValueError:
+                configured_expiry = None
         # Position PnL cards need the entire expiry chain, including strikes
         # outside the main terminal's compact ATM window.
         limit_atm = None
         try:
             result = _groww_scraper.fetch_option_chain(
                 slug, session=_groww_session, strikes_above_below=limit_atm,
-                expiry=str(index.get("selected_expiry", "")).strip() or None,
+                expiry=configured_expiry,
                 commodity=is_commodity,
                 exclude_illiquid=bool(index.get("exclude_illiquid", False)),
                 lot_size=index.get("lot_size"),
@@ -237,6 +245,28 @@ def extract_rows(index: dict[str, Any]) -> list[dict[str, Any]]:
         lot = result.get("lot_size")
         if lot:
             index["lot_size"] = lot
+
+        # Commodity expiries roll over; persist Groww's actual current expiry
+        # so the poller's selected-expiry filter stays aligned with the chain.
+        actual_expiry = str(result.get("expiry", "")).strip()
+        if is_commodity and actual_expiry and actual_expiry != str(index.get("selected_expiry", "")).strip():
+            with lock:
+                current = next((item for item in config.get("indices", [])
+                                if str(item.get("name", "")).upper() == name.upper()), index)
+                current["selected_expiry"] = actual_expiry
+                parts = urlparse(current.get("url", url))
+                query = dict(parse_qsl(parts.query, keep_blank_values=True))
+                query["expiry"] = actual_expiry
+                if current.get("exclude_illiquid"):
+                    query["excludeIlliquid"] = "true"
+                current["url"] = urlunparse(parts._replace(query=urlencode(query)))
+                index["selected_expiry"] = actual_expiry
+                index["url"] = current["url"]
+                try:
+                    CONFIG_PATH.write_text(json.dumps(config, indent=2), encoding="utf-8")
+                    log_event(f"{name}: updated selected expiry to {actual_expiry}")
+                except OSError as exc:
+                    log_event(f"{name}: could not persist current expiry: {exc}", "warning")
 
         return result.get("rows", [])
 
