@@ -132,8 +132,6 @@
         <div class="index-info">
           <span id="indexSpotDisplay" class="index-spot">—</span>
           <span id="indexRuleBadge" class="index-rule-badge">NIFTY 50-pt Center Rule</span>
-          <span class="terminal-balance-chip">Account <strong id="terminalAccountBalance">₹0.00</strong></span>
-          <span class="terminal-balance-chip">Available <strong id="terminalAvailableBalance">₹0.00</strong></span>
         </div>
       </section>
 
@@ -156,8 +154,8 @@
           <!-- Streamlined Parameter Input Form -->
           <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 220px;">
-              <label for="pairBudget">Available budget for pair recommendations</label>
-              <div class="pair-budget-current"><strong id="pairBudgetValue">₹0.00</strong><span>maximum ₹<span id="pairBudgetMaximum">0.00</span> available</span></div>
+              <label for="pairBudgetNumber">Budget used for recommendations (₹)</label>
+              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Maximum ₹<span id="pairBudgetMaximum">0.00</span> from available funds</span></div>
               <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="100000" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
               <span class="form-hint">Drag to choose the budget. The slider cannot exceed available funds; recommendations update as you adjust it.</span>
               <div class="preset-buttons">
@@ -166,12 +164,6 @@
                 <button type="button" class="preset-btn" onclick="setBudgetPreset(50000)">₹50k</button>
                 <button type="button" class="preset-btn" onclick="setBudgetPreset(100000)">₹1L</button>
               </div>
-            </div>
-
-            <div class="pair-account-summary" aria-live="polite">
-              <div><span>Account balance</span><strong id="pairAccountBalance">₹0.00</strong></div>
-              <div><span>Available to trade</span><strong id="pairAvailableBalance">₹0.00</strong></div>
-              <div><span>Budget used for recommendations</span><strong id="pairEffectiveBudget">₹0.00</strong></div>
             </div>
 
             <div class="form-group" style="min-width: 260px;">
@@ -211,19 +203,6 @@
           <div id="centerInfo" style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">
             Connecting to underlying quotes…
           </div>
-
-          <section class="midpoint-alert-card" aria-label="Midpoint entry alert">
-            <div class="midpoint-alert-head">
-              <div><strong>🔔 Midpoint entry alert</strong><span id="midpointEntrySummary">Waiting for adjacent live strikes…</span></div>
-              <label class="midpoint-alert-toggle"><input id="entryAlertsEnabled" type="checkbox" checked onchange="setEntryAlertsEnabled(this.checked)"> Alerts on</label>
-            </div>
-            <div class="midpoint-alert-controls">
-              <label>Range below midpoint (₹)<input id="entryAlertBelow" type="number" min="0" step="any" value="20" oninput="saveEntryAlertBand()"></label>
-              <label>Range above midpoint (₹)<input id="entryAlertAbove" type="number" min="0" step="any" value="30" oninput="saveEntryAlertBand()"></label>
-              <button id="entryAlertSoundButton" class="btn btn-outline btn-sm" type="button" onclick="enableEntryAlertSound()">Enable sound &amp; notifications</button>
-            </div>
-            <div id="midpointAlertStatus" class="midpoint-alert-status">Alerts only fire when the live price enters the displayed zone. Pair recommendations are capped by your available balance.</div>
-          </section>
 
           <!-- Calculated Pairs Table -->
           <div class="table-responsive">
@@ -829,8 +808,25 @@
           <label for="paperBalanceInput">Current balance (₹)</label>
           <input id="paperBalanceInput" class="form-control" type="number" min="0" step="100" placeholder="100000">
         </div>
-        <div class="paper-balance-current">Account balance: <strong id="paperBalanceInSettings">₹0.00</strong><br>Available to trade: <strong id="paperAvailableInSettings">₹0.00</strong></div>
+        <div class="paper-balance-current">Available to trade: <strong id="paperAvailableInSettings">₹0.00</strong></div>
         <button id="savePaperBalanceButton" class="btn btn-primary" type="button" onclick="savePaperBalance()">Save Balance</button>
+      </section>
+
+      <hr class="settings-divider">
+
+      <section class="midpoint-alert-settings" aria-label="Midpoint entry alert settings">
+        <div class="card-title">🔔 Midpoint Entry Alert</div>
+        <p class="form-hint">Alerts when the live price enters a range around the midpoint of adjacent strikes. Defaults are ₹20 below and ₹30 above.</p>
+        <div class="midpoint-alert-head">
+          <div><strong>Live entry zone</strong><span id="midpointEntrySummary">Waiting for adjacent live strikes…</span></div>
+          <label class="midpoint-alert-toggle"><input id="entryAlertsEnabled" type="checkbox" checked onchange="setEntryAlertsEnabled(this.checked)"> Alerts on</label>
+        </div>
+        <div class="midpoint-alert-controls">
+          <label>Range below midpoint (₹)<input id="entryAlertBelow" type="number" min="0" step="any" value="20" oninput="saveEntryAlertBand()"></label>
+          <label>Range above midpoint (₹)<input id="entryAlertAbove" type="number" min="0" step="any" value="30" oninput="saveEntryAlertBand()"></label>
+          <button id="entryAlertSoundButton" class="btn btn-outline btn-sm" type="button" onclick="enableEntryAlertSound()">Enable sound &amp; notifications</button>
+        </div>
+        <div id="midpointAlertStatus" class="midpoint-alert-status">Alerts only fire when the live price enters the displayed zone.</div>
       </section>
 
       <hr class="settings-divider">
@@ -903,7 +899,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.25"></script>
+  <script src="/static/js/app.js?v=2.26"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

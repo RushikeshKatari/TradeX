@@ -97,6 +97,8 @@ async function init() {
     if (savedPairBudget && pairBudgetInput) {
       pairBudgetInput.value = savedPairBudget;
       pairBudgetInput.dataset.userSet = 'true';
+      const typedBudget = document.getElementById('pairBudgetNumber');
+      if (typedBudget) { typedBudget.value = savedPairBudget; typedBudget.dataset.userSet = 'true'; }
     }
 
     await poll();
@@ -289,19 +291,28 @@ function setBudgetPreset(amt) {
   const budgetInput = document.getElementById('pairBudget');
   if (budgetInput) {
     const available = Math.max(0, paperAvailableBalance());
-    budgetInput.value = Math.min(amt, available);
+    const selected = Math.min(amt, available);
+    budgetInput.value = selected;
     budgetInput.dataset.userSet = 'true';
-    localStorage.setItem('tradex.pairBudget', String(Math.min(amt, available)));
+    const typedBudget = document.getElementById('pairBudgetNumber');
+    if (typedBudget) { typedBudget.value = String(selected); typedBudget.dataset.userSet = 'true'; }
+    localStorage.setItem('tradex.pairBudget', String(selected));
     renderPairs();
     if (available < amt) showToast(`Budget set to available funds: ₹${formatMoney(available)}.`, 'info');
   }
 }
 
 function setPairBudgetCustom(input) {
-  if (input) {
-    input.dataset.userSet = 'true';
-    localStorage.setItem('tradex.pairBudget', String(Math.max(0, Number(input.value) || 0)));
-  }
+  if (!input || input.value === '') return;
+  const requested = Number(input.value);
+  if (!Number.isFinite(requested)) return;
+  const available = Math.max(0, paperAvailableBalance());
+  const selected = Math.min(Math.max(0, requested), available);
+  const slider = document.getElementById('pairBudget');
+  const typedBudget = document.getElementById('pairBudgetNumber');
+  if (slider) { slider.value = String(selected); slider.dataset.userSet = 'true'; }
+  if (typedBudget) { typedBudget.value = String(selected); typedBudget.dataset.userSet = 'true'; }
+  localStorage.setItem('tradex.pairBudget', String(selected));
   renderPairs();
 }
 
@@ -319,16 +330,8 @@ function getLatestExpiry(indexName, rows) {
 
 function updateTerminalBalanceDisplay() {
   const available = paperAvailableBalance();
-  const availableText = `${available < 0 ? '−' : ''}₹${formatMoney(Math.abs(available))}`;
-  const account = document.getElementById('terminalAccountBalance');
-  const free = document.getElementById('terminalAvailableBalance');
-  const pairAccount = document.getElementById('pairAccountBalance');
-  const pairAvailable = document.getElementById('pairAvailableBalance');
-  if (account) account.textContent = `₹${formatMoney(paperAccountBalance)}`;
-  if (free) free.textContent = availableText;
-  if (pairAccount) pairAccount.textContent = `₹${formatMoney(paperAccountBalance)}`;
-  if (pairAvailable) pairAvailable.textContent = availableText;
   const budgetInput = document.getElementById('pairBudget');
+  const typedBudget = document.getElementById('pairBudgetNumber');
   const availableFunds = Math.max(0, available);
   if (budgetInput) {
     if (budgetInput.dataset.userSet !== 'true') budgetInput.value = String(Math.floor(availableFunds));
@@ -336,13 +339,15 @@ function updateTerminalBalanceDisplay() {
     budgetInput.disabled = availableFunds <= 0;
     if (Number(budgetInput.value) > availableFunds) budgetInput.value = String(Math.floor(availableFunds));
   }
-  const selectedBudget = Math.min(Math.max(0, Number(budgetInput?.value) || 0), availableFunds);
-  const budgetValue = document.getElementById('pairBudgetValue');
+  if (typedBudget) {
+    if (typedBudget.dataset.userSet !== 'true') typedBudget.value = String(Math.floor(availableFunds));
+    typedBudget.max = String(availableFunds);
+    if (Number(typedBudget.value) > availableFunds) typedBudget.value = String(Math.floor(availableFunds));
+    typedBudget.disabled = availableFunds <= 0;
+  }
+  if (budgetInput && typedBudget) budgetInput.value = typedBudget.value;
   const budgetMaximum = document.getElementById('pairBudgetMaximum');
-  const effectiveBudget = document.getElementById('pairEffectiveBudget');
-  if (budgetValue) budgetValue.textContent = `₹${formatMoney(selectedBudget)}`;
   if (budgetMaximum) budgetMaximum.textContent = formatMoney(availableFunds);
-  if (effectiveBudget) effectiveBudget.textContent = `₹${formatMoney(selectedBudget)}`;
 }
 
 let entryAlertAudioContext = null;
@@ -3124,6 +3129,7 @@ async function removeIndex(i) {
 function openSheetsModal() {
   fillSheetsForm();
   fillPaperBalanceSettings();
+  renderPairs();
   document.getElementById('sheetsModal').classList.add('open');
 }
 
