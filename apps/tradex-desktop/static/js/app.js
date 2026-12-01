@@ -2825,6 +2825,8 @@ async function deleteClosedTrade(encodedId) {
 }
 
 async function exitPnlPosition(id, options = {}) {
+  const positionKey = String(id);
+  if (safeExitBusyPositions.has(positionKey)) return;
   const position = pnlPositions.find(item => String(item.id) === String(id));
   if (!position) return;
   position.opened_at = position.opened_at || position.created_at
@@ -2848,10 +2850,7 @@ async function exitPnlPosition(id, options = {}) {
     return { ...leg, entry_price: leg.entry, exit_price: exitPrice, price_source: quote?.source || 'Entry price fallback', pnl: (exitPrice - leg.entry) * leg.lots * leg.lotSize };
   });
   const realizedPnl = exitLegs.reduce((total, leg) => total + leg.pnl, 0);
-  const fallbackCount = exitLegs.filter(leg => leg.price_source === 'Entry price fallback').length;
-  const note = fallbackCount ? `\n${fallbackCount} leg(s) have no live quote and will use entry price.` : '';
-  if (!options.automatic && !window.confirm(`Exit ${position.index || 'position'} as a paper trade?\nEstimated realized P&L: ${realizedPnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(realizedPnl))}${note}`)) return;
-
+  safeExitBusyPositions.add(positionKey);
   try {
     const result = await api('/api/trades/closed', {
       position_id: String(position.id),
