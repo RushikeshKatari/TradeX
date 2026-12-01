@@ -316,6 +316,40 @@ function setPairBudgetCustom(input) {
   renderPairs();
 }
 
+function pairLotStorageKey(index, expiry, callStrike, putStrike) {
+  return `tradex.pairLots.${String(index).toUpperCase()}.${expiry}.${callStrike}.${putStrike}`;
+}
+
+function getPairLotSelection(index, expiry, callStrike, putStrike, recommendedCallLots, recommendedPutLots) {
+  const key = pairLotStorageKey(index, expiry, callStrike, putStrike);
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || 'null');
+    return {
+      key,
+      call: Number.isInteger(saved?.call) && saved.call > 0 ? saved.call : recommendedCallLots,
+      put: Number.isInteger(saved?.put) && saved.put > 0 ? saved.put : recommendedPutLots
+    };
+  } catch (_) {
+    return { key, call: recommendedCallLots, put: recommendedPutLots };
+  }
+}
+
+function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots, recommendedPutLots) {
+  const key = decodeURIComponent(encodedKey || '');
+  if (!key || !['call', 'put'].includes(side)) return;
+  try {
+    const current = JSON.parse(localStorage.getItem(key) || 'null') || {
+      call: Number(recommendedCallLots) || 1,
+      put: Number(recommendedPutLots) || 1
+    };
+    current[side] = Math.max(1, Math.min(999, Math.floor(Number(current[side]) || 1) + Number(delta)));
+    localStorage.setItem(key, JSON.stringify(current));
+    renderPairs();
+  } catch (error) {
+    showToast(`Could not update pair lots: ${error.message}`, 'error');
+  }
+}
+
 // Helper: Always fetch the latest available expiry for a given index
 function getLatestExpiry(indexName, rows) {
   const matching = rows.filter(x => x.index === indexName && x.expiry);
@@ -803,6 +837,14 @@ function renderPairs() {
     const best = p.best;
     const crow = p.crow;
     const prow = p.prow;
+    const lotSelection = getPairLotSelection(name, expiry, ce, pe, best.cl, best.pl);
+    const callLots = lotSelection.call;
+    const putLots = lotSelection.put;
+    const callInvest = callLots * cp * lot;
+    const putInvest = putLots * pp * lot;
+    const adjustedCost = callInvest + putInvest;
+    const withinBudget = adjustedCost <= budget + 0.005 && adjustedCost <= availableFunds + 0.005;
+    const encodedLotsKey = encodeURIComponent(lotSelection.key);
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -810,9 +852,6 @@ function renderPairs() {
     const pu = fixGrowwUrl(rawPu);
     const cs = cu ? new URL(cu).pathname.split('/').pop() : `${name}${ce}CE`;
     const ps = pu ? new URL(pu).pathname.split('/').pop() : `${name}${pe}PE`;
-
-    const callInvest = best.cl * cp * lot;
-    const putInvest = best.pl * pp * lot;
 
     let distHtml = '';
     if (p.isSymmetric) {
@@ -858,16 +897,27 @@ function renderPairs() {
           </div>
           <div style="font-size: 10px; color: var(--text-dim); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Call Capital</div>
           <div style="font-size: 13px; font-weight: 800; color: var(--text-main); margin-bottom: 2px;">₹${formatMoney(callInvest)}</div>
-          <div style="font-size: 11px; color: var(--text-muted);">${isCommodity ? `${best.cl} lot(s) · ${lot}× premium per lot` : `${best.cl} lot(s) × ${lot} u`}</div>
+          <div style="font-size: 11px; color: var(--text-muted);">${callLots} lot(s) × ${lot} units/lot</div>
         </td>
 
         <!-- 2. Center Strike (Hover highlights both strikes) -->
         <td onmouseenter="event.stopPropagation(); highlightChainStrikes(${ce}, ${pe})" style="text-align: center; cursor: pointer;">
           <div style="font-weight: 800; color: #fbbf24; font-size: 16px; font-family: 'JetBrains Mono', monospace; margin-bottom: 2px;">${center}</div>
           ${distHtml}
-          <div style="display: inline-block; padding: 3px 10px; border-radius: 4px; background: rgba(56, 189, 248, 0.12); color: var(--primary); font-size: 12px; font-weight: 700;">
-            ${best.cl} : ${best.pl}
+          <div class="pair-lot-ratio" onclick="event.stopPropagation()">
+            <div class="pair-lot-stepper">
+              <button type="button" aria-label="Decrease CE lots" title="Decrease CE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','call',-1,${best.cl},${best.pl})">−</button>
+              <strong>${callLots}</strong>
+              <button type="button" aria-label="Increase CE lots" title="Increase CE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','call',1,${best.cl},${best.pl})">+</button>
+            </div>
+            <span class="pair-lot-ratio-colon">:</span>
+            <div class="pair-lot-stepper">
+              <button type="button" aria-label="Decrease PE lots" title="Decrease PE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','put',-1,${best.cl},${best.pl})">−</button>
+              <strong>${putLots}</strong>
+              <button type="button" aria-label="Increase PE lots" title="Increase PE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','put',1,${best.cl},${best.pl})">+</button>
+            </div>
           </div>
+          <div class="pair-lot-ratio-caption">CE lots : PE lots</div>
         </td>
 
         <!-- 3. Put Strike / LTP & Capital & Lots (Hover highlights ONLY PE in chain) -->
@@ -878,14 +928,14 @@ function renderPairs() {
           </div>
           <div style="font-size: 10px; color: var(--text-dim); text-transform: uppercase; font-weight: 600; letter-spacing: 0.5px;">Put Capital</div>
           <div style="font-size: 13px; font-weight: 800; color: var(--text-main); margin-bottom: 2px;">₹${formatMoney(putInvest)}</div>
-          <div style="font-size: 11px; color: var(--text-muted);">${best.pl} lot(s) × ${lot} u</div>
+          <div style="font-size: 11px; color: var(--text-muted);">${putLots} lot(s) × ${lot} units/lot</div>
         </td>
 
         <!-- 4. Total Capital -->
         <td onmouseenter="event.stopPropagation(); highlightChainStrikes(${ce}, ${pe})">
-          <div style="font-weight: 800; font-size: 16px; color: var(--primary); margin-bottom: 4px; font-family: 'JetBrains Mono', monospace;">₹${formatMoney(best.cost)}</div>
-          <div style="font-size: 11px; color: var(--text-muted);">${Math.round((best.cost / budget) * 100)}% of budget</div>
-          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${best.cl + best.pl} lots total · <span style="color: var(--success); font-weight: 700;">Ratio 1:${best.capRatio ? best.capRatio.toFixed(2) : '1.00'}</span></div>
+          <div style="font-weight: 800; font-size: 16px; color: ${withinBudget ? 'var(--primary)' : 'var(--danger)'}; margin-bottom: 4px; font-family: 'JetBrains Mono', monospace;">₹${formatMoney(adjustedCost)}</div>
+          <div style="font-size: 11px; color: ${withinBudget ? 'var(--text-muted)' : 'var(--danger)'};">${budget > 0 ? Math.round((adjustedCost / budget) * 100) : '—'}% of budget${withinBudget ? '' : ' · over limit'}</div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${callLots + putLots} lots total · <span style="color: var(--success); font-weight: 700;">Ratio 1:${(putLots / callLots).toFixed(2)}</span></div>
         </td>
 
         <!-- 5. Single Enter button + Zerodha Copy Buttons below -->
@@ -895,7 +945,9 @@ function renderPairs() {
             style="padding: 8px 16px; font-size: 13px; font-weight: 700; width: 100%; max-width: 140px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 8px;">
           </button>
           <button type="button" class="btn btn-outline btn-sm"
-            onclick="event.stopPropagation(); addPairToPnl('${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${best.cl}, ${best.pl}, ${lot})"
+            ${withinBudget ? '' : 'disabled'}
+            title="${withinBudget ? 'Add adjusted quantities as a paper position' : `Need ₹${formatMoney(adjustedCost)}; maximum is ₹${formatMoney(Math.min(budget, availableFunds))}` }"
+            onclick="event.stopPropagation(); addPairToPnl('${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
             style="margin-top:6px; width:100%; max-width:160px; border-color:rgba(56,189,248,.5); color:#7dd3fc;">
             ＋ Add to Position P&amp;L
           </button>
@@ -2850,8 +2902,10 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
     ]
   };
   const requiredCapital = pnlPositionInvestment(position);
-  if (requiredCapital > paperAvailableBalance() + 0.005) {
-    showToast(`Trade needs ₹${formatMoney(requiredCapital)}, but only ₹${formatMoney(Math.max(0, paperAvailableBalance()))} is available.`, 'error');
+  const available = Math.max(0, paperAvailableBalance());
+  const selectedBudget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), available);
+  if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
+    showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
     return;
   }
   pnlPositions.push(position);

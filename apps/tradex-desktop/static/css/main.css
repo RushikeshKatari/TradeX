@@ -821,6 +821,16 @@ table.data-table tbody tr.atm-row {
 .pair-budget-current span { color:var(--text-dim); font-size:10px; }
 .pair-budget-slider { display:block; width:100%; height:24px; margin:2px 0 5px; accent-color:#38bdf8; cursor:pointer; }
 .pair-budget-slider:disabled { opacity:.45; cursor:not-allowed; }
+.pair-lot-ratio { display:flex; align-items:center; justify-content:center; gap:4px; padding:4px 5px; border-radius:7px; background:rgba(56,189,248,.08); }
+.pair-lot-ratio .pair-lot-stepper { margin-top:0; gap:3px; }
+.pair-lot-ratio-colon { color:var(--primary); font-size:13px; font-weight:800; }
+.pair-lot-ratio-caption { margin-top:3px; color:var(--text-dim); font-size:9px; }
+.pair-lot-stepper { display:flex; align-items:center; gap:5px; margin-top:5px; }
+.pair-lot-stepper button { width:22px; height:21px; padding:0; border:1px solid var(--border-card); border-radius:5px; background:var(--bg-surface); color:var(--text-main); font-size:14px; font-weight:800; line-height:1; cursor:pointer; }
+.pair-lot-stepper button:hover:not(:disabled) { border-color:var(--primary); color:var(--primary); }
+.pair-lot-stepper button:disabled { opacity:.4; cursor:not-allowed; }
+.pair-lot-stepper strong { min-width:22px; text-align:center; font:800 12px 'JetBrains Mono',monospace; color:var(--text-main); }
+.pair-lot-stepper span { color:var(--text-dim); font-size:9px; white-space:nowrap; }
 .midpoint-alert-card { margin:12px 0 16px; padding:12px; border:1px solid rgba(56,189,248,.28); border-radius:10px; background:linear-gradient(110deg,rgba(14,40,64,.45),rgba(12,20,35,.7)); }
 .midpoint-alert-settings { padding:8px 0 12px; }
 .midpoint-alert-settings .card-title { font-size:15px; font-weight:800; }
