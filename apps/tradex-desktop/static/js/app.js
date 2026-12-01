@@ -16,6 +16,7 @@ let workloadSaveBusy = false;
 let workloadPollTimer = null;
 let currentFilterStrike = '';
 let currentLogLevel = 'all';
+let paperAccountBalance = 100000;
 
 // Toast Notification Engine
 function showToast(message, type = 'info') {
@@ -74,6 +75,7 @@ async function init() {
 
   try {
     cfg = await api('/api/config');
+    await loadPaperAccount();
     await loadWorkloads();
     renderIndicesList();
     fillSheetsForm();
@@ -2161,6 +2163,91 @@ function renderPnl(force = true) {
   }
 }
 
+function pnlPositionInvestment(position) {
+  const unitSize = Number(position?.lot_size || position?.units || latestState?.market_lot_sizes?.[position?.index])
+    || Number((cfg.indices || []).find(item => String(item.name).toUpperCase() === String(position?.index).toUpperCase())?.lot_size)
+    || (String(position?.index).toUpperCase() === 'SENSEX' ? 20 : 65);
+  if (Array.isArray(position?.legs) && position.legs.length) {
+    return position.legs.reduce((sum, leg) => sum + (Number(leg.entryPrice) || 0) * (Number(leg.lots) || 0) * unitSize, 0);
+  }
+  return ((Number(position?.callEntry) || 0) * (Number(position?.callLots) || 0)
+    + (Number(position?.putEntry) || 0) * (Number(position?.putLots) || 0)) * unitSize;
+}
+
+function realizedPnlTotal() {
+  return closedPnlTrades.reduce((sum, trade) => sum + (Number(trade.realized_pnl) || 0), 0);
+}
+
+function openCapitalTotal() {
+  return pnlPositions.reduce((sum, position) => sum + pnlPositionInvestment(position), 0);
+}
+
+function paperAvailableBalance() {
+  return paperAccountBalance + realizedPnlTotal() - openCapitalTotal();
+}
+
+let portfolioChartRange = '1D';
+let lastPortfolioUnrealized = 0;
+let portfolioPnlHistory = JSON.parse(localStorage.getItem('tradex.portfolioPnlHistory') || '[]')
+  .filter(point => Number.isFinite(Number(point.t)) && Number.isFinite(Number(point.v)));
+
+function setPortfolioChartRange(range) {
+  portfolioChartRange = range;
+  document.querySelectorAll('[data-portfolio-range]').forEach(button => {
+    button.classList.toggle('active', button.dataset.portfolioRange === range);
+  });
+  renderPortfolioChart(lastPortfolioUnrealized, false);
+}
+
+function renderPortfolioChart(unrealizedPnl, sample = true) {
+  const host = document.getElementById('portfolioPnlChart');
+  if (!host) return;
+  lastPortfolioUnrealized = Number(unrealizedPnl) || 0;
+  const currentPnl = realizedPnlTotal() + lastPortfolioUnrealized;
+  const now = Date.now();
+  const previous = portfolioPnlHistory[portfolioPnlHistory.length - 1];
+  if (sample && (!previous || now - Number(previous.t) >= 15000 || Math.abs(Number(previous.v) - currentPnl) >= 0.01)) {
+    portfolioPnlHistory.push({ t: now, v: currentPnl });
+    if (portfolioPnlHistory.length > 12000) portfolioPnlHistory = portfolioPnlHistory.slice(-12000);
+    localStorage.setItem('tradex.portfolioPnlHistory', JSON.stringify(portfolioPnlHistory));
+  }
+  const valueLabel = document.getElementById('portfolioChartValue');
+  if (valueLabel) {
+    valueLabel.textContent = `${currentPnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(currentPnl))}`;
+    valueLabel.style.color = currentPnl >= 0 ? 'var(--call-green)' : 'var(--put-red)';
+  }
+  const duration = ({ '1H': 3600000, '1D': 86400000, '1W': 604800000, '1M': 2592000000 })[portfolioChartRange];
+  const cutoff = duration ? now - duration : 0;
+  let points = portfolioPnlHistory.filter(point => Number(point.t) >= cutoff);
+  if (!points.length) points = [{ t: now, v: currentPnl }];
+  if (points.length === 1) points = [points[0], { t: now, v: Number(points[0].v) }];
+  const w = 1000, h = 190, left = 12, right = 12, top = 14, bottom = 22;
+  const values = points.map(point => Number(point.v));
+  const min = Math.min(0, ...values), max = Math.max(0, ...values);
+  const span = max - min || 1;
+  const xSpan = w - left - right;
+  const ySpan = h - top - bottom;
+  const tMin = Number(points[0].t), tMax = Number(points[points.length - 1].t) || tMin + 1;
+  const coords = points.map(point => ({
+    x: left + ((Number(point.t) - tMin) / (tMax - tMin || 1)) * xSpan,
+    y: top + ((max - Number(point.v)) / span) * ySpan
+  }));
+  const path = coords.map((point, index) => `${index ? 'L' : 'M'} ${point.x.toFixed(1)} ${point.y.toFixed(1)}`).join(' ');
+  const baseline = top + ((max - 0) / span) * ySpan;
+  const color = currentPnl >= 0 ? '#10b981' : '#f43f5e';
+  const grid = [0, .25, .5, .75, 1].map(fraction => {
+    const y = top + fraction * ySpan;
+    return `<line x1="${left}" y1="${y}" x2="${w-right}" y2="${y}" stroke="rgba(148,163,184,.13)"/><text x="${left}" y="${y-3}" fill="#64748b" font-size="10">₹${formatMoney(max - fraction * span)}</text>`;
+  }).join('');
+  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Portfolio profit and loss for ${portfolioChartRange}">
+    ${grid}<line x1="${left}" y1="${baseline}" x2="${w-right}" y2="${baseline}" stroke="rgba(148,163,184,.42)" stroke-dasharray="4 5"/>
+    <path d="${path}" fill="none" stroke="${color}" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${coords[coords.length-1].x}" cy="${coords[coords.length-1].y}" r="4" fill="${color}"/>
+    <text x="${left}" y="${h-4}" fill="#64748b" font-size="10">${new Date(tMin).toLocaleString()}</text>
+    <text x="${w-right}" y="${h-4}" fill="#64748b" font-size="10" text-anchor="end">${new Date(tMax).toLocaleString()}</text>
+  </svg>`;
+}
+
 function updatePnlSummary(pnl, invested, activeCount, targetsCount) {
   const pnlEl = document.getElementById('sumTotalPnl');
   if (pnlEl) {
@@ -2169,16 +2256,26 @@ function updatePnlSummary(pnl, invested, activeCount, targetsCount) {
   }
   const invEl = document.getElementById('sumInvested');
   if (invEl) invEl.textContent = `₹${formatMoney(invested)}`;
+  const availableEl = document.getElementById('sumAvailableBalance');
+  if (availableEl) {
+    const available = paperAvailableBalance();
+    availableEl.textContent = `${available < 0 ? '−' : ''}₹${formatMoney(Math.abs(available))}`;
+    availableEl.className = `val ${available < 0 ? 'put-val' : ''}`;
+  }
   const countEl = document.getElementById('sumActivePositions');
   if (countEl) countEl.textContent = activeCount;
+  const tradesCountEl = document.getElementById('sumTradesTaken');
+  if (tradesCountEl) tradesCountEl.textContent = pnlPositions.length + closedPnlTrades.length;
   const targetEl = document.getElementById('sumTargetsReached');
   if (targetEl) targetEl.textContent = targetsCount;
+  renderPortfolioChart(Number(pnl) || 0);
 }
 
 async function loadClosedTrades() {
   try {
     closedPnlTrades = await api('/api/trades/closed');
     renderClosedTrades();
+    updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
   } catch (err) {
     console.error('Could not load closed trades:', err);
     showToast('Could not load local trade history.', 'error');
@@ -2192,21 +2289,58 @@ function renderClosedTrades() {
     host.innerHTML = '<div class="card" style="padding:18px; color:var(--text-muted);">No closed trades saved yet.</div>';
     return;
   }
+  const durationLabel = (start, end) => {
+    const elapsed = Math.max(0, Date.parse(end || '') - Date.parse(start || ''));
+    if (!Number.isFinite(elapsed)) return '—';
+    const minutes = Math.floor(elapsed / 60000);
+    const days = Math.floor(minutes / 1440), hours = Math.floor((minutes % 1440) / 60), mins = minutes % 60;
+    return [days ? `${days}d` : '', hours ? `${hours}h` : '', `${mins}m`].filter(Boolean).join(' ');
+  };
   host.innerHTML = `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;">
-    <thead><tr><th>Closed</th><th>Symbol</th><th>Strategy</th><th>Expiry</th><th>Exit legs</th><th style="text-align:right;">Realized P&amp;L</th></tr></thead>
+    <thead><tr><th>Bought</th><th>Sold</th><th>Held</th><th>Market / Strategy</th><th>Entry &amp; Exit Details</th><th style="text-align:right;">Realized P&amp;L</th><th></th></tr></thead>
     <tbody>${closedPnlTrades.map(trade => {
       const pos = trade.position || {};
       const legs = trade.exit_legs || [];
-      const date = trade.closed_at ? new Date(trade.closed_at).toLocaleString() : '—';
-      const legsText = legs.map(leg => `${esc(leg.strike)} ${esc(leg.side)} @ ₹${formatMoney(leg.exit_price)}`).join('<br>');
-      return `<tr><td>${esc(date)}</td><td>${esc(pos.index || '—')}</td><td>${esc(pos.strategy || 'Options position')}</td><td>${esc(pos.expiry || '—')}</td><td>${legsText || '—'}</td><td style="text-align:right;font-weight:800;color:${trade.realized_pnl >= 0 ? 'var(--call-light)' : 'var(--put-light)'};">${trade.realized_pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(trade.realized_pnl))}</td></tr>`;
+      const openedAt = trade.opened_at || pos.opened_at || pos.created_at || (Number(pos.id) ? new Date(Number(pos.id)).toISOString() : '');
+      const closedAt = trade.closed_at || '';
+      const openedLabel = openedAt ? new Date(openedAt).toLocaleString() : '—';
+      const closedLabel = closedAt ? new Date(closedAt).toLocaleString() : '—';
+      const legsText = legs.map(leg => {
+        const units = Number(leg.lotSize || pos.lot_size || pos.units) || 1;
+        const lots = Number(leg.lots) || 1;
+        const entry = Number(leg.entry_price ?? leg.entry) || 0;
+        const exit = Number(leg.exit_price) || 0;
+        return `<div style="min-width:210px;margin:3px 0;"><strong>${esc(leg.strike)} ${esc(leg.side)}</strong> · ${lots} lot(s)<br>Buy ₹${formatMoney(entry)} → Sell ₹${formatMoney(exit)}<br><small>Buy value ₹${formatMoney(entry * lots * units)} · Sell value ₹${formatMoney(exit * lots * units)}</small></div>`;
+      }).join('');
+      const tradeId = encodeURIComponent(String(trade.position_id || pos.id || ''));
+      return `<tr><td>${esc(openedLabel)}</td><td>${esc(closedLabel)}</td><td>${esc(durationLabel(openedAt, closedAt))}</td><td>${esc(pos.index || '—')}<br><small>${esc(pos.strategy || 'Options position')} · ${esc(pos.expiry || 'Latest expiry')}</small></td><td>${legsText || '—'}</td><td style="text-align:right;font-weight:800;color:${trade.realized_pnl >= 0 ? 'var(--call-light)' : 'var(--put-light)'};">${trade.realized_pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(trade.realized_pnl))}</td><td><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete</button></td></tr>`;
     }).join('')}</tbody>
   </table></div>`;
+}
+
+async function deleteClosedTrade(encodedId) {
+  const positionId = decodeURIComponent(String(encodedId || ''));
+  if (!positionId || !window.confirm('Delete this closed trade from local history? This cannot be undone.')) return;
+  try {
+    await fetch(`/api/trades/closed/${encodeURIComponent(positionId)}`, { method: 'DELETE' }).then(async response => {
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'Delete failed');
+      return body;
+    });
+    closedPnlTrades = closedPnlTrades.filter(trade => String(trade.position_id || trade.position?.id) !== positionId);
+    renderClosedTrades();
+    updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
+    showToast('Trade removed from local history.', 'success');
+  } catch (err) {
+    showToast(`Could not delete trade: ${err.message}`, 'error');
+  }
 }
 
 async function exitPnlPosition(id) {
   const position = pnlPositions.find(item => String(item.id) === String(id));
   if (!position) return;
+  position.opened_at = position.opened_at || position.created_at
+    || (Number(position.id) ? new Date(Number(position.id)).toISOString() : new Date().toISOString());
   const lotSize = Number(position.lot_size || position.units || latestState?.market_lot_sizes?.[position.index])
     || Number((cfg.indices || []).find(x => String(x.name).toUpperCase() === String(position.index).toUpperCase())?.lot_size)
     || (String(position.index).toUpperCase() === 'SENSEX' ? 20 : 65);
@@ -2233,6 +2367,7 @@ async function exitPnlPosition(id) {
   try {
     const result = await api('/api/trades/closed', {
       position_id: String(position.id),
+      opened_at: position.opened_at,
       position: JSON.parse(JSON.stringify(position)),
       exit_legs: exitLegs,
       realized_pnl: realizedPnl
@@ -2305,6 +2440,12 @@ function savePnlPosition() {
     { key: 'CE', label: 'Call', strike: item.callStrike, type: 'CE', moneyness: 'MANUAL', entryPrice: item.callEntry, lots: item.callLots },
     { key: 'PE', label: 'Put', strike: item.putStrike, type: 'PE', moneyness: 'MANUAL', entryPrice: item.putEntry, lots: item.putLots }
   ].map(leg => ({ ...leg, invested: leg.entryPrice * leg.lots * item.lot_size }));
+  item.opened_at = new Date().toISOString();
+  const requiredCapital = pnlPositionInvestment(item);
+  if (requiredCapital > paperAvailableBalance() + 0.005) {
+    document.getElementById('pnlFormError').textContent = `Not enough available balance. This position needs ₹${formatMoney(requiredCapital)}; available: ₹${formatMoney(Math.max(0, paperAvailableBalance()))}.`;
+    return;
+  }
 
   pnlPositions.push(item);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
@@ -2322,6 +2463,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   const putRow = rows.find(row => String(row.index).toUpperCase() === index.toUpperCase() && Number(row.strike) === Number(putStrike) && (!expiry || String(row.expiry) === expiry));
   const position = {
     id: Date.now() + Math.floor(Math.random() * 1000),
+    opened_at: new Date().toISOString(),
     isPack: true,
     index,
     expiry,
@@ -2337,6 +2479,11 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
       { key: 'PE', label: 'Put', strike: Number(putStrike), type: 'PE', moneyness: 'PAIR', entryPrice: Number(putEntry), lots: Number(putLots), invested: Number(putEntry) * Number(putLots) * Number(lotSize), groww_url: putRow?.chart_urls?.PE || putRow?.groww_pe_url || makeGrowUrl(indexConfig, expiry, putStrike, 'PE', rows) }
     ]
   };
+  const requiredCapital = pnlPositionInvestment(position);
+  if (requiredCapital > paperAvailableBalance() + 0.005) {
+    showToast(`Trade needs ₹${formatMoney(requiredCapital)}, but only ₹${formatMoney(Math.max(0, paperAvailableBalance()))} is available.`, 'error');
+    return;
+  }
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   renderPnl();
@@ -2386,6 +2533,13 @@ function saveEditedPnlPosition() {
   }));
   if (edits.some(leg => !(leg.entry > 0) || !Number.isInteger(leg.lots) || leg.lots < 1)) {
     document.getElementById('pnlEditError').textContent = 'Enter a positive entry price and a whole number of lots for every leg.';
+    return;
+  }
+  const previousInvestment = pnlPositionInvestment(position);
+  const proposedInvestment = edits.reduce((sum, leg) => sum + leg.entry * leg.lots * lotSize, 0);
+  const availableIncludingCurrent = paperAvailableBalance() + previousInvestment;
+  if (proposedInvestment > availableIncludingCurrent + 0.005) {
+    document.getElementById('pnlEditError').textContent = `Not enough available balance. This change needs ₹${formatMoney(proposedInvestment)}; maximum for this position is ₹${formatMoney(Math.max(0, availableIncludingCurrent))}.`;
     return;
   }
   edits.forEach(leg => {
@@ -2601,6 +2755,7 @@ async function removeIndex(i) {
 // Google Sheets Modal
 function openSheetsModal() {
   fillSheetsForm();
+  fillPaperBalanceSettings();
   document.getElementById('sheetsModal').classList.add('open');
 }
 
@@ -2618,6 +2773,42 @@ function fillSheetsForm() {
   if (wsEl) wsEl.value = s.worksheet || 'Options';
   const credEl = document.getElementById('sheetCredentials');
   if (credEl) credEl.value = s.credentials_file || '';
+}
+
+async function loadPaperAccount() {
+  try {
+    const account = await api('/api/paper-account');
+    paperAccountBalance = Math.max(0, Number(account.balance) || 0);
+    updatePnlSummary(0, 0, pnlPositions.length, 0);
+  } catch (err) {
+    console.warn('Paper-trading balance could not be loaded:', err);
+  }
+}
+
+function fillPaperBalanceSettings() {
+  const input = document.getElementById('paperBalanceInput');
+  if (input) input.value = paperAccountBalance;
+  const available = document.getElementById('paperAvailableInSettings');
+  if (available) available.textContent = `₹${formatMoney(paperAvailableBalance())}`;
+}
+
+async function savePaperBalance() {
+  const input = document.getElementById('paperBalanceInput');
+  const balance = Number(input?.value);
+  if (!Number.isFinite(balance) || balance < 0) {
+    showToast('Enter a valid balance of ₹0 or more.', 'error');
+    return;
+  }
+  try {
+    const saved = await api('/api/paper-account', { balance });
+    paperAccountBalance = Number(saved.balance) || 0;
+    updatePnlSummary(0, 0, pnlPositions.length, 0);
+    fillPaperBalanceSettings();
+    renderPairs();
+    showToast('Paper-trading balance saved.', 'success');
+  } catch (err) {
+    showToast(`Could not save balance: ${err.message}`, 'error');
+  }
 }
 
 async function saveSheetsForm() {

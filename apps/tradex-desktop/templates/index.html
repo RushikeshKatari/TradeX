@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TradeX Pro · Options Chain &amp; Trading Terminal</title>
   <link rel="icon" type="image/png" href="/static/images/tradex-logo.png">
-  <link rel="stylesheet" href="/static/css/main.css?v=2.19">
+  <link rel="stylesheet" href="/static/css/main.css?v=2.20">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -293,13 +293,36 @@
           <span class="val" id="sumInvested">₹0.00</span>
         </div>
         <div class="summary-card">
+          <span class="title">Available Balance</span>
+          <span class="val" id="sumAvailableBalance">₹0.00</span>
+        </div>
+        <div class="summary-card">
           <span class="title">Active Positions</span>
           <span class="val" id="sumActivePositions">0</span>
+        </div>
+        <div class="summary-card">
+          <span class="title">Trades Taken</span>
+          <span class="val" id="sumTradesTaken">0</span>
         </div>
         <div class="summary-card">
           <span class="title">Targets Reached</span>
           <span class="val highlight" id="sumTargetsReached">0</span>
         </div>
+      </section>
+
+      <section class="card portfolio-chart-card">
+        <div class="portfolio-chart-heading">
+          <div><h2>Portfolio P&amp;L</h2><p>Realized and live unrealized P&amp;L over time</p></div>
+          <strong id="portfolioChartValue">+₹0.00</strong>
+        </div>
+        <div class="portfolio-range-buttons" role="group" aria-label="Portfolio chart time range">
+          <button type="button" class="active" data-portfolio-range="1H" onclick="setPortfolioChartRange('1H')">1H</button>
+          <button type="button" data-portfolio-range="1D" onclick="setPortfolioChartRange('1D')">1D</button>
+          <button type="button" data-portfolio-range="1W" onclick="setPortfolioChartRange('1W')">1W</button>
+          <button type="button" data-portfolio-range="1M" onclick="setPortfolioChartRange('1M')">1M</button>
+          <button type="button" data-portfolio-range="ALL" onclick="setPortfolioChartRange('ALL')">ALL</button>
+        </div>
+        <div id="portfolioPnlChart" class="portfolio-pnl-chart" aria-label="Portfolio P&amp;L chart"></div>
       </section>
 
       <!-- Action Bar -->
@@ -765,13 +788,26 @@
   </div>
 
 
-  <!-- Modal: Google Sheets Settings -->
+  <!-- Modal: Settings -->
   <div class="modal-backdrop" id="sheetsModal">
     <div class="modal-box">
       <div class="modal-header">
-        <div class="modal-title">Google Sheets Sync Settings</div>
+        <div class="modal-title">Settings</div>
         <button class="modal-close" onclick="closeSheetsModal()">✕</button>
       </div>
+
+      <section class="paper-account-settings">
+        <div class="card-title">Paper Trading Balance</div>
+        <p class="form-hint">Set the maximum account funds available for paper trades. New positions and edits are checked against available funds.</p>
+        <div class="form-group">
+          <label for="paperBalanceInput">Current balance (₹)</label>
+          <input id="paperBalanceInput" class="form-control" type="number" min="0" step="100" placeholder="100000">
+        </div>
+        <div class="paper-balance-current">Available to trade: <strong id="paperAvailableInSettings">₹0.00</strong></div>
+        <button class="btn btn-primary" type="button" onclick="savePaperBalance()">Save Balance</button>
+      </section>
+
+      <hr class="settings-divider">
 
       <div class="form-group" style="margin: 8px 0;">
         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
@@ -807,7 +843,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.20"></script>
+  <script src="/static/js/app.js?v=2.21"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

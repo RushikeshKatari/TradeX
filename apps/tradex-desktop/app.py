@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import csv
+import math
 import os
 import queue
 import re
@@ -1425,9 +1426,35 @@ def init_trades_db() -> None:
             realized_pnl REAL NOT NULL,
             trade_json TEXT NOT NULL
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS paper_account (
+            account_id INTEGER PRIMARY KEY CHECK (account_id = 1),
+            balance REAL NOT NULL DEFAULT 100000
+        )""")
+        db.execute("INSERT OR IGNORE INTO paper_account (account_id, balance) VALUES (1, 100000)")
 
 
 init_trades_db()
+
+
+@app.get("/api/paper-account")
+def get_paper_account():
+    with sqlite3.connect(TRADES_DB_PATH) as db:
+        row = db.execute("SELECT balance FROM paper_account WHERE account_id = 1").fetchone()
+    return jsonify(balance=float(row[0]) if row else 100000.0)
+
+
+@app.post("/api/paper-account")
+def save_paper_account():
+    payload = request.get_json() or {}
+    try:
+        balance = float(payload.get("balance"))
+    except (TypeError, ValueError):
+        return jsonify(error="Enter a valid paper-trading balance."), 400
+    if not math.isfinite(balance) or balance < 0 or balance > 1_000_000_000_000_000:
+        return jsonify(error="Balance must be between ₹0 and ₹1,000,000,000,000,000."), 400
+    with sqlite3.connect(TRADES_DB_PATH) as db:
+        db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (balance,))
+    return jsonify(ok=True, balance=balance)
 
 
 @app.get("/api/trades/closed")
@@ -1437,6 +1464,15 @@ def get_closed_trades():
             "SELECT trade_json FROM closed_trades ORDER BY closed_at DESC"
         ).fetchall()
     return jsonify([json.loads(row[0]) for row in rows])
+
+
+@app.delete("/api/trades/closed/<position_id>")
+def delete_closed_trade(position_id: str):
+    with sqlite3.connect(TRADES_DB_PATH) as db:
+        cursor = db.execute("DELETE FROM closed_trades WHERE position_id = ?", (position_id,))
+    if cursor.rowcount == 0:
+        return jsonify(error="Trade not found."), 404
+    return jsonify(ok=True)
 
 
 @app.post("/api/trades/closed")
@@ -1451,6 +1487,7 @@ def save_closed_trade():
         return jsonify(error="A valid realized P&L value is required."), 400
 
     trade["closed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    trade["position_id"] = position_id
     trade["realized_pnl"] = realized_pnl
     position = trade["position"]
     try:
