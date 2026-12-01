@@ -1011,8 +1011,9 @@ def poll_loop() -> None:
                             state["scanning"] = False
                             state["scan_stage"] = "Waiting for market window (9:15 AM–3:39 PM IST)"
                 if not inside_market_window:
-                    # Keep the latest option chain prices refreshed after hours
-                    # too; MCX options can continue trading after the equity window.
+                    # Keep MCX option quotes on the configured live cadence after
+                    # the equity session. The scan itself remains sequential, with
+                    # a two-second floor to avoid hammering the public quote source.
                     force_scan_event.clear()
                     try:
                         poll_once()
@@ -1036,7 +1037,10 @@ def poll_loop() -> None:
                         with lock:
                             state["scanning"] = False
                             state["scan_stage"] = "Refreshing MCX options (market open)"
-                    refresh_event.wait(30)
+                        quote_interval = max(2.0, min(10.0, float(config.get("refresh_seconds", 2.0))))
+                        refresh_event.wait(quote_interval)
+                    else:
+                        refresh_event.wait(30)
                     refresh_event.clear()
                     continue
                 # Scan on configured refresh interval (sub-second or live cadence) while market window is open

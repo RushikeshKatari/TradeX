@@ -120,7 +120,7 @@ function resetWorkloadPolling() {
   const marketDataActive = tradeXWorkloads.sections.terminal || tradeXWorkloads.sections.pnl;
   // Poll market snapshots often enough for live quotes while leaving time for
   // the option-chain and PnL views to paint smoothly between updates.
-  workloadPollTimer = setInterval(poll, marketDataActive && scrapingOn ? 3000 : 5000);
+  workloadPollTimer = setInterval(poll, marketDataActive && scrapingOn ? 1500 : 5000);
 }
 
 function applyWorkloads(value) {
