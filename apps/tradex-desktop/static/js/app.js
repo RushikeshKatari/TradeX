@@ -42,7 +42,8 @@ async function api(path, body) {
   const r = await fetch(path, {
     method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store'
   });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || 'Request failed');
@@ -1291,6 +1292,7 @@ function renderOptionsChain() {
 // ==========================================================================
 let pnlPositions = JSON.parse(localStorage.getItem('tradex.pnlPositions') || '[]');
 let closedPnlTrades = [];
+const safeExitBusyPositions = new Set();
 let pnlLastMarketSignature = '';
 let pnlScrollRefreshTimer = null;
 let pnlChainScrollPauseUntil = 0;
@@ -1563,6 +1565,7 @@ function renderStrategyPackPanel(p) {
   }
 
   const hit = p.target > 0 && packCurrentVal >= p.target;
+  maybeTriggerSafeExit(p, overallPnl);
   const progressPct = p.target > 0 ? Math.min(100, Math.round((packCurrentVal / p.target) * 100)) : 0;
   const sparklineHtml = renderPositionSparkline(p.history.map(x => x.v), packInvested, packCurrentVal, overallPnl >= 0);
 
@@ -1829,6 +1832,7 @@ function renderStrategyPackPanel(p) {
             <button class="btn btn-outline btn-sm" onclick="openPositionGroww(${p.id})" title="Open all position legs on Groww" style="font-size: 11px;">🚀 Groww All</button>
             <button class="btn btn-outline btn-sm" onclick="copyPositionSymbols(${p.id})" title="Copy symbols for Kite" style="font-size: 11px;">🪁 Copy All</button>
             <button class="btn btn-outline btn-sm" onclick="openEditPnlPosition(${p.id})">✎ Edit Entry / Lots</button>
+            <button class="btn btn-outline btn-sm safe-exit-button" onclick="openSafeExitSettings(${p.id})">🛡 ${p.safe_exit ? 'Safe Exit Set' : 'Set Safe Exit'}</button>
             <button class="btn btn-sm btn-danger" onclick="exitPnlPosition(${p.id})" title="Close this paper trade and save it to trade history">↗ Exit Trade</button>
             <button class="btn btn-sm btn-danger" onclick="removePnlPosition(${p.id})">✕ Remove Strategy</button>
           </div>
@@ -1993,6 +1997,7 @@ function renderPnl(force = true) {
     const putPnl = hasPut ? ((putCurrentPrice - p.putEntry) * p.putLots * units) : 0;
     const netPnl = callPnl + putPnl;
     if (ready) totalUnrealizedPnl += netPnl;
+    if (ready) maybeTriggerSafeExit(p, netPnl);
 
     const hit = ready && p.target > 0 && currentVal >= p.target;
     if (hit) targetsHitCount++;
@@ -2039,6 +2044,7 @@ function renderPnl(force = true) {
           </div>
           <div style="display:flex; gap:6px;">
             <button class="btn btn-sm btn-outline" onclick="openEditPnlPosition(${p.id})">✎ Edit</button>
+            <button class="btn btn-sm btn-outline safe-exit-button" onclick="openSafeExitSettings(${p.id})">🛡 ${p.safe_exit ? 'Safe Exit Set' : 'Set Safe Exit'}</button>
             <button class="btn btn-sm btn-danger" onclick="exitPnlPosition(${p.id})" title="Close this paper trade and save it to trade history">↗ Exit Trade</button>
             <button class="btn btn-sm btn-outline" onclick="removePnlPosition(${p.id})">✕ Remove</button>
           </div>
@@ -2287,6 +2293,10 @@ function updatePnlSummary(pnl, invested, activeCount, targetsCount) {
 async function loadClosedTrades() {
   try {
     closedPnlTrades = await api('/api/trades/closed');
+    if (!closedPnlTrades.length && !pnlPositions.length && Array.isArray(portfolioPnlHistory) && portfolioPnlHistory.length) {
+      portfolioPnlHistory = [];
+      localStorage.setItem('tradex.portfolioPnlHistory', '[]');
+    }
     renderClosedTrades();
     updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
   } catch (err) {
@@ -2309,9 +2319,7 @@ function renderClosedTrades() {
     const days = Math.floor(minutes / 1440), hours = Math.floor((minutes % 1440) / 60), mins = minutes % 60;
     return [days ? `${days}d` : '', hours ? `${hours}h` : '', `${mins}m`].filter(Boolean).join(' ');
   };
-  host.innerHTML = `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;">
-    <thead><tr><th>Bought</th><th>Sold</th><th>Held</th><th>Market / Strategy</th><th>Entry &amp; Exit Details</th><th style="text-align:right;">Realized P&amp;L</th><th></th></tr></thead>
-    <tbody>${closedPnlTrades.map(trade => {
+  host.innerHTML = `<div class="trade-history-grid">${closedPnlTrades.map(trade => {
       const pos = trade.position || {};
       const legs = trade.exit_legs || [];
       const openedAt = trade.opened_at || pos.opened_at || pos.created_at || (Number(pos.id) ? new Date(Number(pos.id)).toISOString() : '');
@@ -2323,12 +2331,39 @@ function renderClosedTrades() {
         const lots = Number(leg.lots) || 1;
         const entry = Number(leg.entry_price ?? leg.entry) || 0;
         const exit = Number(leg.exit_price) || 0;
-        return `<div style="min-width:210px;margin:3px 0;"><strong>${esc(leg.strike)} ${esc(leg.side)}</strong> · ${lots} lot(s)<br>Buy ₹${formatMoney(entry)} → Sell ₹${formatMoney(exit)}<br><small>Buy value ₹${formatMoney(entry * lots * units)} · Sell value ₹${formatMoney(exit * lots * units)}</small></div>`;
+        return `<div class="trade-history-leg"><div><strong>${esc(leg.strike)} ${esc(leg.side)}</strong><span>${lots} lot${lots === 1 ? '' : 's'}</span></div><div><span>Entry</span><strong>₹${formatMoney(entry)}</strong><span>Exit</span><strong>₹${formatMoney(exit)}</strong></div><small>Buy ₹${formatMoney(entry * lots * units)} · Sell ₹${formatMoney(exit * lots * units)}</small></div>`;
       }).join('');
       const tradeId = encodeURIComponent(String(trade.position_id || pos.id || ''));
-      return `<tr><td>${esc(openedLabel)}</td><td>${esc(closedLabel)}</td><td>${esc(durationLabel(openedAt, closedAt))}</td><td>${esc(pos.index || '—')}<br><small>${esc(pos.strategy || 'Options position')} · ${esc(pos.expiry || 'Latest expiry')}</small></td><td>${legsText || '—'}</td><td style="text-align:right;font-weight:800;color:${trade.realized_pnl >= 0 ? 'var(--call-light)' : 'var(--put-light)'};">${trade.realized_pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(trade.realized_pnl))}</td><td><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete</button></td></tr>`;
-    }).join('')}</tbody>
-  </table></div>`;
+      const pnl = Number(trade.realized_pnl) || 0;
+      return `<article class="trade-history-card">
+        <div class="trade-history-card-head"><div><span class="pnl-badge">${esc(pos.index || 'Trade')}</span><h3>${esc(pos.strategy || 'Options position')}</h3><p>${esc(pos.expiry || 'Latest expiry')}${trade.exit_reason ? ` · ${esc(trade.exit_reason)}` : ''}</p></div><div class="trade-history-result ${pnl >= 0 ? 'positive' : 'negative'}">${pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(pnl))}<small>Realized P&amp;L</small></div></div>
+        <div class="trade-history-times"><div><span>Opened</span><strong>${esc(openedLabel)}</strong></div><div><span>Closed</span><strong>${esc(closedLabel)}</strong></div><div><span>Held</span><strong>${esc(durationLabel(openedAt, closedAt))}</strong></div></div>
+        <div class="trade-history-legs">${legsText || '<span>No leg details saved</span>'}</div>
+        <div class="trade-history-footer"><span>Paper trade · Local history</span><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete Trade</button></div>
+      </article>`;
+    }).join('')}</div>`;
+}
+
+async function resetTakenTrades() {
+  const count = pnlPositions.length + closedPnlTrades.length;
+  if (!count) { showToast('There are no taken trades to reset.', 'info'); return; }
+  if (!window.confirm(`Permanently remove all ${count} active and closed paper trades from this device? Your account balance will stay unchanged.`)) return;
+  try {
+    const response = await fetch('/api/trades/closed', { method: 'DELETE', cache: 'no-store' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Trade history reset failed');
+    pnlPositions = [];
+    closedPnlTrades = [];
+    portfolioPnlHistory = [];
+    localStorage.setItem('tradex.pnlPositions', '[]');
+    localStorage.setItem('tradex.portfolioPnlHistory', '[]');
+    renderPnl();
+    renderClosedTrades();
+    updatePnlSummary(0, 0, 0, 0);
+    showToast('All active and closed trades were removed. Your balance is unchanged.', 'success');
+  } catch (err) {
+    showToast(`Could not reset trades: ${err.message}`, 'error');
+  }
 }
 
 async function deleteClosedTrade(encodedId) {
@@ -2349,7 +2384,7 @@ async function deleteClosedTrade(encodedId) {
   }
 }
 
-async function exitPnlPosition(id) {
+async function exitPnlPosition(id, options = {}) {
   const position = pnlPositions.find(item => String(item.id) === String(id));
   if (!position) return;
   position.opened_at = position.opened_at || position.created_at
@@ -2375,7 +2410,7 @@ async function exitPnlPosition(id) {
   const realizedPnl = exitLegs.reduce((total, leg) => total + leg.pnl, 0);
   const fallbackCount = exitLegs.filter(leg => leg.price_source === 'Entry price fallback').length;
   const note = fallbackCount ? `\n${fallbackCount} leg(s) have no live quote and will use entry price.` : '';
-  if (!window.confirm(`Exit ${position.index || 'position'} as a paper trade?\nEstimated realized P&L: ${realizedPnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(realizedPnl))}${note}`)) return;
+  if (!options.automatic && !window.confirm(`Exit ${position.index || 'position'} as a paper trade?\nEstimated realized P&L: ${realizedPnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(realizedPnl))}${note}`)) return;
 
   try {
     const result = await api('/api/trades/closed', {
@@ -2383,7 +2418,8 @@ async function exitPnlPosition(id) {
       opened_at: position.opened_at,
       position: JSON.parse(JSON.stringify(position)),
       exit_legs: exitLegs,
-      realized_pnl: realizedPnl
+      realized_pnl: realizedPnl,
+      exit_reason: options.reason || 'Manual exit'
     });
     closedPnlTrades.unshift(result.trade);
     pnlPositions = pnlPositions.filter(item => String(item.id) !== String(id));
@@ -2393,7 +2429,62 @@ async function exitPnlPosition(id) {
     showToast('Paper trade exited and saved to local trade history.', 'success');
   } catch (err) {
     showToast(`Could not save exit: ${err.message}`, 'error');
+  } finally {
+    safeExitBusyPositions.delete(String(id));
   }
+}
+
+function openSafeExitSettings(id) {
+  const position = pnlPositions.find(item => String(item.id) === String(id));
+  if (!position) return;
+  document.getElementById('safeExitPositionId').value = String(id);
+  document.getElementById('safeExitTargetMin').value = position.safe_exit?.target_min ?? '';
+  document.getElementById('safeExitTargetMax').value = position.safe_exit?.target_max ?? '';
+  document.getElementById('safeExitStopLoss').value = position.safe_exit?.stop_loss ?? '';
+  document.getElementById('safeExitError').textContent = '';
+  document.getElementById('safeExitModal').classList.add('open');
+}
+
+function closeSafeExitSettings() {
+  document.getElementById('safeExitModal').classList.remove('open');
+}
+
+function saveSafeExitSettings() {
+  const id = document.getElementById('safeExitPositionId').value;
+  const position = pnlPositions.find(item => String(item.id) === id);
+  const error = document.getElementById('safeExitError');
+  if (!position) return;
+  const parse = elementId => {
+    const raw = document.getElementById(elementId).value.trim();
+    return raw === '' ? 0 : Number(raw);
+  };
+  const targetMin = parse('safeExitTargetMin');
+  const targetMax = parse('safeExitTargetMax');
+  const stopLoss = parse('safeExitStopLoss');
+  if (![targetMin, targetMax, stopLoss].every(value => Number.isFinite(value) && value >= 0)
+      || (targetMin > 0 && targetMax > 0 && targetMin > targetMax)
+      || (targetMax === 0 && stopLoss === 0)) {
+    error.textContent = 'Set a target maximum or stop loss. Target amounts must be positive and minimum cannot exceed maximum.';
+    return;
+  }
+  position.safe_exit = { target_min: targetMin, target_max: targetMax, stop_loss: stopLoss };
+  localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
+  closeSafeExitSettings();
+  renderPnl();
+  showToast('Safe exit is set. This paper position will close automatically when a limit is reached.', 'success');
+}
+
+function maybeTriggerSafeExit(position, pnl) {
+  const rules = position.safe_exit;
+  if (!rules || latestState?.enabled !== true || safeExitBusyPositions.has(String(position.id))) return;
+  const target = Number(rules.target_max) || 0;
+  const stop = Number(rules.stop_loss) || 0;
+  const reason = target > 0 && pnl >= target ? `Safe exit target reached (₹${formatMoney(target)})`
+    : stop > 0 && pnl <= -stop ? `Safe exit stop loss reached (₹${formatMoney(stop)})` : '';
+  if (!reason) return;
+  safeExitBusyPositions.add(String(position.id));
+  showToast(`${position.index || 'Position'}: ${reason}. Exiting paper trade.`, target > 0 && pnl >= target ? 'success' : 'error');
+  exitPnlPosition(position.id, { automatic: true, reason });
 }
 
 function openPnlModal() {
@@ -2801,26 +2892,36 @@ async function loadPaperAccount() {
 function fillPaperBalanceSettings() {
   const input = document.getElementById('paperBalanceInput');
   if (input) input.value = paperAccountBalance;
+  const balance = document.getElementById('paperBalanceInSettings');
+  if (balance) balance.textContent = `₹${formatMoney(paperAccountBalance)}`;
   const available = document.getElementById('paperAvailableInSettings');
-  if (available) available.textContent = `₹${formatMoney(paperAvailableBalance())}`;
+  if (available) {
+    const amount = paperAvailableBalance();
+    available.textContent = `${amount < 0 ? '−' : ''}₹${formatMoney(Math.abs(amount))}`;
+  }
 }
 
 async function savePaperBalance() {
   const input = document.getElementById('paperBalanceInput');
   const balance = Number(input?.value);
-  if (!Number.isFinite(balance) || balance < 0) {
+  if (!Number.isFinite(balance) || balance < 0 || balance > 1_000_000_000_000_000) {
     showToast('Enter a valid balance of ₹0 or more.', 'error');
     return;
   }
+  const button = document.getElementById('savePaperBalanceButton');
+  if (button) { button.disabled = true; button.textContent = 'Saving…'; }
   try {
     const saved = await api('/api/paper-account', { balance });
-    paperAccountBalance = Number(saved.balance) || 0;
+    if (!saved.ok || Number(saved.balance) !== balance) throw new Error('The server did not confirm the new balance.');
+    paperAccountBalance = Number(saved.balance);
     updatePnlSummary(0, 0, pnlPositions.length, 0);
     fillPaperBalanceSettings();
     renderPairs();
-    showToast('Paper-trading balance saved.', 'success');
+    showToast(`Paper-trading balance saved: ₹${formatMoney(paperAccountBalance)}.`, 'success');
   } catch (err) {
     showToast(`Could not save balance: ${err.message}`, 'error');
+  } finally {
+    if (button) { button.disabled = false; button.textContent = 'Save Balance'; }
   }
 }
 

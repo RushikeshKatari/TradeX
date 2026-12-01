@@ -343,9 +343,12 @@
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin:28px 0 12px;">
           <div>
             <h2 style="font-size:18px; font-weight:800;">Trades Taken</h2>
-            <p style="font-size:12px; color:var(--text-muted);">A trade appears here only after you click Exit Trade. Records are saved locally.</p>
+            <p style="font-size:12px; color:var(--text-muted);">Closed paper trades with entry, exit, holding time, and realized P&amp;L.</p>
           </div>
-          <button class="btn btn-outline btn-sm" type="button" onclick="loadClosedTrades()">↻ Refresh</button>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-outline btn-sm" type="button" onclick="loadClosedTrades()">↻ Refresh</button>
+            <button class="btn btn-danger btn-sm" type="button" onclick="resetTakenTrades()">Reset Taken Trades</button>
+          </div>
         </div>
         <div id="pnlClosedTrades"></div>
       </section>
@@ -803,8 +806,8 @@
           <label for="paperBalanceInput">Current balance (₹)</label>
           <input id="paperBalanceInput" class="form-control" type="number" min="0" step="100" placeholder="100000">
         </div>
-        <div class="paper-balance-current">Available to trade: <strong id="paperAvailableInSettings">₹0.00</strong></div>
-        <button class="btn btn-primary" type="button" onclick="savePaperBalance()">Save Balance</button>
+        <div class="paper-balance-current">Account balance: <strong id="paperBalanceInSettings">₹0.00</strong><br>Available to trade: <strong id="paperAvailableInSettings">₹0.00</strong></div>
+        <button id="savePaperBalanceButton" class="btn btn-primary" type="button" onclick="savePaperBalance()">Save Balance</button>
       </section>
 
       <hr class="settings-divider">
@@ -839,11 +842,29 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="safeExitModal">
+    <div class="modal-box safe-exit-modal">
+      <div class="modal-header">
+        <div><div class="modal-title">🛡 Set Safe Exit</div><div class="form-hint">Automatically close this paper position when live P&amp;L reaches a limit.</div></div>
+        <button class="modal-close" type="button" onclick="closeSafeExitSettings()">✕</button>
+      </div>
+      <input type="hidden" id="safeExitPositionId">
+      <div class="safe-exit-fields">
+        <div class="form-group"><label for="safeExitTargetMin">Profit target minimum (₹ P&amp;L)</label><input id="safeExitTargetMin" class="form-control" type="number" min="0" step="any" placeholder="Optional lower target"></div>
+        <div class="form-group"><label for="safeExitTargetMax">Profit target maximum (₹ P&amp;L)</label><input id="safeExitTargetMax" class="form-control" type="number" min="0" step="any" placeholder="Exit when profit reaches this"></div>
+        <div class="form-group"><label for="safeExitStopLoss">Stop loss (₹ P&amp;L)</label><input id="safeExitStopLoss" class="form-control" type="number" min="0" step="any" placeholder="Exit when loss reaches this"></div>
+      </div>
+      <p class="form-hint">Minimum is a reference level; the maximum triggers the profit exit. Leave either the target maximum or stop loss blank to disable that limit. Safe exit runs while live market data is enabled.</p>
+      <div id="safeExitError" class="form-error"></div>
+      <div class="modal-footer"><button class="btn btn-outline" type="button" onclick="closeSafeExitSettings()">Cancel</button><button class="btn btn-primary" type="button" onclick="saveSafeExitSettings()">Save Safe Exit</button></div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.22"></script>
+  <script src="/static/js/app.js?v=2.23"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

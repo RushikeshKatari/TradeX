@@ -1475,6 +1475,13 @@ def delete_closed_trade(position_id: str):
     return jsonify(ok=True)
 
 
+@app.delete("/api/trades/closed")
+def clear_closed_trades():
+    with sqlite3.connect(TRADES_DB_PATH) as db:
+        cursor = db.execute("DELETE FROM closed_trades")
+    return jsonify(ok=True, deleted=cursor.rowcount)
+
+
 @app.post("/api/trades/closed")
 def save_closed_trade():
     trade = request.get_json() or {}
