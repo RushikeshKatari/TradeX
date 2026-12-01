@@ -2922,7 +2922,6 @@ function maybeTriggerSafeExit(position, pnl) {
   const reason = target > 0 && pnl >= target ? `Safe exit target reached (₹${formatMoney(target)})`
     : stop > 0 && pnl <= -stop ? `Safe exit stop loss reached (₹${formatMoney(stop)})` : '';
   if (!reason) return;
-  safeExitBusyPositions.add(String(position.id));
   showToast(`${position.index || 'Position'}: ${reason}. Exiting paper trade.`, target > 0 && pnl >= target ? 'success' : 'error');
   exitPnlPosition(position.id, { automatic: true, reason });
 }
