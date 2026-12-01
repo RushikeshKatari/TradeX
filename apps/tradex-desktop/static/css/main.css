@@ -803,6 +803,43 @@ table.data-table tbody tr.atm-row {
 .paper-balance-current strong { color: var(--text-main); }
 .settings-divider { border: 0; border-top: 1px solid var(--border-card); margin: 4px 0 16px; }
 .safe-exit-modal { max-width: 540px; }
+.quick-trade-modal { max-width: 480px; }
+.quick-trade-price-row { display:flex; align-items:center; justify-content:space-between; margin:12px 0; padding:12px; border:1px solid var(--border-card); border-radius:9px; background:rgba(5,11,22,.42); }
+.quick-trade-price-row span, .quick-trade-funds span { color:var(--text-muted); font-size:12px; }
+.quick-trade-price-row strong { font:800 20px 'JetBrains Mono',monospace; color:var(--primary); }
+.quick-trade-quantity { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:14px 0; }
+.quick-trade-quantity > div:first-child { display:flex; flex-direction:column; gap:4px; }
+.quick-trade-quantity small { color:var(--text-dim); font-size:11px; }
+.quick-trade-stepper { display:flex; align-items:center; gap:8px; }
+.quick-trade-stepper button { width:34px; height:34px; border:1px solid var(--border-card); border-radius:8px; background:var(--bg-surface); color:var(--text-main); font-size:20px; cursor:pointer; }
+.quick-trade-stepper input { width:70px; text-align:center; }
+.quick-trade-funds { display:grid; grid-template-columns:1fr auto; gap:9px; padding:12px; border-radius:9px; background:rgba(5,11,22,.35); }
+.quick-trade-funds strong { font:700 12px 'JetBrains Mono',monospace; }
+.quick-trade-chart-link { display:inline-block; margin-top:12px; color:#7dd3fc; font-size:12px; }
+.terminal-balance-chip { padding:5px 9px; border:1px solid var(--border-card); border-radius:999px; color:var(--text-muted); background:rgba(11,19,34,.76); font-size:10px; white-space:nowrap; }
+.terminal-balance-chip strong { color:var(--text-main); margin-left:4px; font-family:'JetBrains Mono',monospace; }
+.pair-account-summary { display:grid; grid-template-columns:repeat(3,minmax(110px,1fr)); align-self:flex-end; gap:7px; min-width:min(100%,460px); }
+.pair-account-summary div { display:flex; flex-direction:column; gap:4px; padding:8px 10px; border:1px solid var(--border-card); border-radius:8px; background:rgba(8,15,27,.55); }
+.pair-account-summary span { color:var(--text-dim); font-size:9px; text-transform:uppercase; font-weight:700; }
+.pair-account-summary strong { color:var(--text-main); font:700 12px 'JetBrains Mono',monospace; }
+.pair-budget-current { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:7px 0 3px; }
+.pair-budget-current strong { color:#7dd3fc; font:800 18px 'JetBrains Mono',monospace; }
+.pair-budget-current span { color:var(--text-dim); font-size:10px; }
+.pair-budget-slider { display:block; width:100%; height:24px; margin:2px 0 5px; accent-color:#38bdf8; cursor:pointer; }
+.pair-budget-slider:disabled { opacity:.45; cursor:not-allowed; }
+.midpoint-alert-card { margin:12px 0 16px; padding:12px; border:1px solid rgba(56,189,248,.28); border-radius:10px; background:linear-gradient(110deg,rgba(14,40,64,.45),rgba(12,20,35,.7)); }
+.midpoint-alert-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+.midpoint-alert-head > div { display:flex; flex-direction:column; gap:5px; }
+.midpoint-alert-head > div strong { color:#bae6fd; font-size:13px; }
+.midpoint-alert-head > div span, .midpoint-alert-status { color:var(--text-muted); font-size:11px; }
+.midpoint-alert-toggle { display:flex; align-items:center; gap:6px; white-space:nowrap; color:var(--text-main); font-size:11px; }
+.midpoint-alert-controls { display:flex; align-items:flex-end; gap:10px; flex-wrap:wrap; margin-top:10px; }
+.midpoint-alert-controls label { display:flex; flex-direction:column; gap:4px; color:var(--text-dim); font-size:10px; }
+.midpoint-alert-controls input { width:112px; padding:6px 8px; border:1px solid var(--border-card); border-radius:6px; color:var(--text-main); background:var(--bg-surface); }
+.midpoint-alert-status { margin-top:8px; }
+.chain-price-link { cursor:pointer; }
+.chain-price-link:hover { filter:brightness(1.2); }
+.chain-groww-mini { margin-left:6px; color:var(--text-dim); font-size:10px; }
 .safe-exit-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; margin-top: 12px; }
 .safe-exit-fields .form-group:last-child { grid-column: 1 / -1; }
 .safe-exit-button { border-color: rgba(56,189,248,.45) !important; color: #7dd3fc !important; }

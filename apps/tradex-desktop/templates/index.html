@@ -132,6 +132,8 @@
         <div class="index-info">
           <span id="indexSpotDisplay" class="index-spot">—</span>
           <span id="indexRuleBadge" class="index-rule-badge">NIFTY 50-pt Center Rule</span>
+          <span class="terminal-balance-chip">Account <strong id="terminalAccountBalance">₹0.00</strong></span>
+          <span class="terminal-balance-chip">Available <strong id="terminalAvailableBalance">₹0.00</strong></span>
         </div>
       </section>
 
@@ -154,14 +156,22 @@
           <!-- Streamlined Parameter Input Form -->
           <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 220px;">
-              <label for="pairBudget">Total Budget (₹)</label>
-              <input id="pairBudget" class="form-control" type="number" min="1" value="25000" oninput="renderPairs()" style="font-size: 15px; font-weight: 700;">
+              <label for="pairBudget">Available budget for pair recommendations</label>
+              <div class="pair-budget-current"><strong id="pairBudgetValue">₹0.00</strong><span>maximum ₹<span id="pairBudgetMaximum">0.00</span> available</span></div>
+              <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="100000" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
+              <span class="form-hint">Drag to choose the budget. The slider cannot exceed available funds; recommendations update as you adjust it.</span>
               <div class="preset-buttons">
                 <button type="button" class="preset-btn" onclick="setBudgetPreset(15000)">₹15k</button>
                 <button type="button" class="preset-btn" onclick="setBudgetPreset(25000)">₹25k</button>
                 <button type="button" class="preset-btn" onclick="setBudgetPreset(50000)">₹50k</button>
                 <button type="button" class="preset-btn" onclick="setBudgetPreset(100000)">₹1L</button>
               </div>
+            </div>
+
+            <div class="pair-account-summary" aria-live="polite">
+              <div><span>Account balance</span><strong id="pairAccountBalance">₹0.00</strong></div>
+              <div><span>Available to trade</span><strong id="pairAvailableBalance">₹0.00</strong></div>
+              <div><span>Budget used for recommendations</span><strong id="pairEffectiveBudget">₹0.00</strong></div>
             </div>
 
             <div class="form-group" style="min-width: 260px;">
@@ -201,6 +211,19 @@
           <div id="centerInfo" style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">
             Connecting to underlying quotes…
           </div>
+
+          <section class="midpoint-alert-card" aria-label="Midpoint entry alert">
+            <div class="midpoint-alert-head">
+              <div><strong>🔔 Midpoint entry alert</strong><span id="midpointEntrySummary">Waiting for adjacent live strikes…</span></div>
+              <label class="midpoint-alert-toggle"><input id="entryAlertsEnabled" type="checkbox" checked onchange="setEntryAlertsEnabled(this.checked)"> Alerts on</label>
+            </div>
+            <div class="midpoint-alert-controls">
+              <label>Range below midpoint (₹)<input id="entryAlertBelow" type="number" min="0" step="any" value="20" oninput="saveEntryAlertBand()"></label>
+              <label>Range above midpoint (₹)<input id="entryAlertAbove" type="number" min="0" step="any" value="30" oninput="saveEntryAlertBand()"></label>
+              <button id="entryAlertSoundButton" class="btn btn-outline btn-sm" type="button" onclick="enableEntryAlertSound()">Enable sound &amp; notifications</button>
+            </div>
+            <div id="midpointAlertStatus" class="midpoint-alert-status">Alerts only fire when the live price enters the displayed zone. Pair recommendations are capped by your available balance.</div>
+          </section>
 
           <!-- Calculated Pairs Table -->
           <div class="table-responsive">
@@ -860,11 +883,27 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="quickTradeModal">
+    <div class="modal-box quick-trade-modal">
+      <div class="modal-header">
+        <div><div class="modal-title">Quick Paper Trade</div><div id="quickTradeContractLabel" class="form-hint">Option contract</div></div>
+        <button class="modal-close" type="button" onclick="closeQuickTradeEntry()">✕</button>
+      </div>
+      <div class="quick-trade-price-row"><span>Entry premium</span><strong id="quickTradeLivePrice">₹0.00</strong></div>
+      <div class="form-group"><label for="quickTradeEntryPrice">Entry price (₹ per unit)</label><input id="quickTradeEntryPrice" class="form-control" type="number" min="0.01" step="any" oninput="updateQuickTradeEstimate()"></div>
+      <div class="quick-trade-quantity"><div><strong>Lots</strong><small id="quickTradeLotInfo">1 lot</small></div><div class="quick-trade-stepper"><button type="button" aria-label="Decrease lots" onclick="stepQuickTradeLots(-1)">−</button><input id="quickTradeLots" type="number" min="1" step="1" value="1" oninput="updateQuickTradeEstimate()"><button type="button" aria-label="Increase lots" onclick="stepQuickTradeLots(1)">+</button></div></div>
+      <div class="quick-trade-funds"><span>Required capital</span><strong id="quickTradeRequired">₹0.00</strong><span>Available to trade</span><strong id="quickTradeAvailable">₹0.00</strong></div>
+      <a id="quickTradeGrowwLink" class="quick-trade-chart-link" target="_blank" rel="noopener noreferrer">Open contract chart on Groww ↗</a>
+      <div id="quickTradeError" class="form-error"></div>
+      <div class="modal-footer"><button class="btn btn-outline" type="button" onclick="closeQuickTradeEntry()">Cancel</button><button id="quickTradeAddButton" class="btn btn-primary" type="button" onclick="submitQuickTradeToPnl()">＋ Add to Position &amp; P&amp;L</button></div>
+    </div>
+  </div>
+
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.23"></script>
+  <script src="/static/js/app.js?v=2.25"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

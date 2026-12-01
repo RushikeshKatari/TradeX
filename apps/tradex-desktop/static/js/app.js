@@ -92,6 +92,12 @@ async function init() {
     const savedSort = localStorage.getItem('tradex.pairSortFilter') || 'default';
     const sortSelect = document.getElementById('pairSortFilter');
     if (sortSelect) sortSelect.value = savedSort;
+    const savedPairBudget = localStorage.getItem('tradex.pairBudget');
+    const pairBudgetInput = document.getElementById('pairBudget');
+    if (savedPairBudget && pairBudgetInput) {
+      pairBudgetInput.value = savedPairBudget;
+      pairBudgetInput.dataset.userSet = 'true';
+    }
 
     await poll();
   } catch (err) {
@@ -282,9 +288,21 @@ function selectPairIndex(name) {
 function setBudgetPreset(amt) {
   const budgetInput = document.getElementById('pairBudget');
   if (budgetInput) {
-    budgetInput.value = amt;
+    const available = Math.max(0, paperAvailableBalance());
+    budgetInput.value = Math.min(amt, available);
+    budgetInput.dataset.userSet = 'true';
+    localStorage.setItem('tradex.pairBudget', String(Math.min(amt, available)));
     renderPairs();
+    if (available < amt) showToast(`Budget set to available funds: ₹${formatMoney(available)}.`, 'info');
   }
+}
+
+function setPairBudgetCustom(input) {
+  if (input) {
+    input.dataset.userSet = 'true';
+    localStorage.setItem('tradex.pairBudget', String(Math.max(0, Number(input.value) || 0)));
+  }
+  renderPairs();
 }
 
 // Helper: Always fetch the latest available expiry for a given index
@@ -297,6 +315,163 @@ function getLatestExpiry(indexName, rows) {
   }
   expiries.sort();
   return expiries[0];
+}
+
+function updateTerminalBalanceDisplay() {
+  const available = paperAvailableBalance();
+  const availableText = `${available < 0 ? '−' : ''}₹${formatMoney(Math.abs(available))}`;
+  const account = document.getElementById('terminalAccountBalance');
+  const free = document.getElementById('terminalAvailableBalance');
+  const pairAccount = document.getElementById('pairAccountBalance');
+  const pairAvailable = document.getElementById('pairAvailableBalance');
+  if (account) account.textContent = `₹${formatMoney(paperAccountBalance)}`;
+  if (free) free.textContent = availableText;
+  if (pairAccount) pairAccount.textContent = `₹${formatMoney(paperAccountBalance)}`;
+  if (pairAvailable) pairAvailable.textContent = availableText;
+  const budgetInput = document.getElementById('pairBudget');
+  const availableFunds = Math.max(0, available);
+  if (budgetInput) {
+    if (budgetInput.dataset.userSet !== 'true') budgetInput.value = String(Math.floor(availableFunds));
+    budgetInput.max = String(Math.max(1, availableFunds));
+    budgetInput.disabled = availableFunds <= 0;
+    if (Number(budgetInput.value) > availableFunds) budgetInput.value = String(Math.floor(availableFunds));
+  }
+  const selectedBudget = Math.min(Math.max(0, Number(budgetInput?.value) || 0), availableFunds);
+  const budgetValue = document.getElementById('pairBudgetValue');
+  const budgetMaximum = document.getElementById('pairBudgetMaximum');
+  const effectiveBudget = document.getElementById('pairEffectiveBudget');
+  if (budgetValue) budgetValue.textContent = `₹${formatMoney(selectedBudget)}`;
+  if (budgetMaximum) budgetMaximum.textContent = formatMoney(availableFunds);
+  if (effectiveBudget) effectiveBudget.textContent = `₹${formatMoney(selectedBudget)}`;
+}
+
+let entryAlertAudioContext = null;
+let entryAlertSoundReady = false;
+let entryAlertActiveKey = localStorage.getItem('tradex.centerEntryActiveKey') || '';
+let entryAlertBandRestored = false;
+
+function saveEntryAlertBand() {
+  const below = Math.max(0, Number(document.getElementById('entryAlertBelow')?.value) || 0);
+  const above = Math.max(0, Number(document.getElementById('entryAlertAbove')?.value) || 0);
+  localStorage.setItem('tradex.centerEntryBand', JSON.stringify({ below, above }));
+  renderPairs();
+}
+
+function setEntryAlertsEnabled(enabled) {
+  localStorage.setItem('tradex.centerEntryAlertsEnabled', enabled ? 'true' : 'false');
+  if (!enabled) {
+    entryAlertActiveKey = '';
+    localStorage.removeItem('tradex.centerEntryActiveKey');
+    const status = document.getElementById('midpointAlertStatus');
+    if (status) status.textContent = 'Midpoint entry alerts are off.';
+  }
+  renderPairs();
+}
+
+async function enableEntryAlertSound() {
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (AudioContextClass) {
+      entryAlertAudioContext = entryAlertAudioContext || new AudioContextClass();
+      await entryAlertAudioContext.resume();
+      entryAlertSoundReady = entryAlertAudioContext.state === 'running';
+    }
+    if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+    const button = document.getElementById('entryAlertSoundButton');
+    if (button) button.textContent = '🔔 Sound enabled';
+    if (entryAlertSoundReady) playMidpointAlertSound();
+    showToast(entryAlertSoundReady ? 'Entry alert sound is enabled.' : 'Browser notifications enabled. Allow sound playback in Chrome if the alert is silent.', 'success');
+  } catch (err) {
+    showToast(`Could not enable alert sound: ${err.message}`, 'error');
+  }
+}
+
+function playMidpointAlertSound() {
+  if (!entryAlertSoundReady || !entryAlertAudioContext) return;
+  const startAt = entryAlertAudioContext.currentTime;
+  [0, 0.32, 0.64].forEach((offset, index) => {
+    const oscillator = entryAlertAudioContext.createOscillator();
+    const gain = entryAlertAudioContext.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = index === 1 ? 740 : 880;
+    gain.gain.setValueAtTime(0.0001, startAt + offset);
+    gain.gain.exponentialRampToValueAtTime(0.24, startAt + offset + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + offset + 0.23);
+    oscillator.connect(gain);
+    gain.connect(entryAlertAudioContext.destination);
+    oscillator.start(startAt + offset);
+    oscillator.stop(startAt + offset + 0.24);
+  });
+}
+
+function updateMidpointEntryAlert(name, expiry, spot, strikes, live) {
+  const belowInput = document.getElementById('entryAlertBelow');
+  const aboveInput = document.getElementById('entryAlertAbove');
+  if (!entryAlertBandRestored) {
+    entryAlertBandRestored = true;
+    try {
+      const savedBand = JSON.parse(localStorage.getItem('tradex.centerEntryBand') || 'null');
+      if (savedBand && belowInput && aboveInput) {
+        belowInput.value = Number(savedBand.below) || 0;
+        aboveInput.value = Number(savedBand.above) || 0;
+      }
+    } catch (_) {}
+  }
+  const enabledInput = document.getElementById('entryAlertsEnabled');
+  const enabled = localStorage.getItem('tradex.centerEntryAlertsEnabled') !== 'false';
+  if (enabledInput) enabledInput.checked = enabled;
+  const summary = document.getElementById('midpointEntrySummary');
+  const status = document.getElementById('midpointAlertStatus');
+  if (!summary || !status) return;
+  if (!strikes || strikes.length < 2 || !(spot > 0)) {
+    summary.textContent = 'Waiting for adjacent strikes…';
+    status.textContent = live ? 'Waiting for a live underlying price and adjacent contracts.' : 'Live prices are paused or unavailable; midpoint alerts are waiting.';
+    entryAlertActiveKey = '';
+    localStorage.removeItem('tradex.centerEntryActiveKey');
+    return;
+  }
+  const upperIndex = strikes.findIndex(strike => strike > spot);
+  if (upperIndex < 1) {
+    summary.textContent = `Spot ₹${formatMoney(spot)} is outside the listed strike range.`;
+    status.textContent = live ? 'No adjacent strike pair is available around the live price.' : 'Live prices are paused or unavailable; midpoint alerts are waiting.';
+    entryAlertActiveKey = '';
+    localStorage.removeItem('tradex.centerEntryActiveKey');
+    return;
+  }
+  const lower = Number(strikes[upperIndex - 1]);
+  const upper = Number(strikes[upperIndex]);
+  const midpoint = (lower + upper) / 2;
+  const below = Math.max(0, Number(document.getElementById('entryAlertBelow')?.value) || 0);
+  const above = Math.max(0, Number(document.getElementById('entryAlertAbove')?.value) || 0);
+  const zoneLow = midpoint - below;
+  const zoneHigh = midpoint + above;
+  const inZone = live && spot >= zoneLow && spot <= zoneHigh;
+  const key = `${String(name).toUpperCase()}|${expiry}|${lower}|${upper}`;
+  summary.textContent = `${name} ${lower} / ${upper} · midpoint ₹${formatMoney(midpoint)} · entry zone ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)}`;
+  status.textContent = !live
+    ? 'Live prices are paused or unavailable; no entry alert will fire until the feed is live.'
+    : inZone ? `Live price ₹${formatMoney(spot)} is inside the entry zone. Review the balance-filtered pair list.`
+      : `Live price ₹${formatMoney(spot)} · waiting for ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)}.`;
+  if (!enabled) {
+    status.textContent = 'Midpoint alerts are off.';
+    entryAlertActiveKey = '';
+    localStorage.removeItem('tradex.centerEntryActiveKey');
+    return;
+  }
+  if (!inZone) {
+    entryAlertActiveKey = '';
+    localStorage.removeItem('tradex.centerEntryActiveKey');
+    return;
+  }
+  if (entryAlertActiveKey === key) return;
+  entryAlertActiveKey = key;
+  localStorage.setItem('tradex.centerEntryActiveKey', key);
+  const message = `Good time to review entry: ${name} is ₹${formatMoney(spot)}, inside ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)} around midpoint ₹${formatMoney(midpoint)} (${lower}–${upper}).`;
+  showToast(message, 'success');
+  playMidpointAlertSound();
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification('TradeX · Midpoint entry zone', { body: message, tag: `tradex-entry-${key}` });
+  }
 }
 
 // ==========================================================================
@@ -372,6 +547,7 @@ function findAffordableLots(cp, pp, lot, budget) {
 }
 
 function renderPairs() {
+  updateTerminalBalanceDisplay();
   const name = getSelectedPairIndex();
   const idxConfig = (cfg.indices || []).find(x => x.name === name) || { name };
   const rows = latestState?.rows || [];
@@ -440,9 +616,10 @@ function renderPairs() {
     }
   }
 
-  const budget = Number(document.getElementById('pairBudget')?.value) || 25000;
   const indexRows = rows.filter(x => x.index === name && (!expiry || String(x.expiry) === String(expiry)));
   const availableStrikes = Array.from(new Set(indexRows.map(r => Number(r.strike)).filter(n => n > 0))).sort((a, b) => a - b);
+  const availableFunds = Math.max(0, paperAvailableBalance());
+  const budget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), availableFunds);
   if (isCommodity && availableStrikes.length > 1) {
     const counts = new Map();
     for (let i = 1; i < availableStrikes.length; i++) {
@@ -461,6 +638,7 @@ function renderPairs() {
   if (infoEl) {
     infoEl.innerHTML = `Underlying <strong>${esc(idxConfig.display_name || name)}</strong>: <strong>₹${spot.toLocaleString()}</strong> · Center Strike: <strong style="color: #fbbf24;">${center.toLocaleString()}</strong> · Target Expiry: <strong>${esc(expiry)}</strong> · ${isCommodity ? `Premium multiplier: ${lot}×` : `Lot: ${lot} units`}`;
   }
+  updateMidpointEntryAlert(name, expiry, spot, availableStrikes, latestState?.enabled === true && latestState?.is_cached !== true);
 
   const candidatePairs = [];
   const seenPairKeys = new Set();
@@ -743,9 +921,9 @@ function renderPairs() {
     } else if (minRequiredBudget < Infinity && budget < minRequiredBudget) {
       const suggested = Math.ceil(minRequiredBudget / 5000) * 5000;
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 32px 20px;">
-        <div style="color: #fbbf24; font-weight: 700; margin-bottom: 8px;">Budget ₹${budget.toLocaleString()} is below minimum required capital</div>
-        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">Minimum capital needed for 1 lot CE + 1 lot PE is <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong>.</div>
-        <button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set Budget to ₹${suggested.toLocaleString()}</button>
+        <div style="color: #fbbf24; font-weight: 700; margin-bottom: 8px;">No pair fits the available recommendation budget of ₹${formatMoney(budget)}</div>
+        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available to trade: ₹${formatMoney(availableFunds)}.</div>
+        ${availableFunds >= minRequiredBudget ? `<button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set budget to ₹${suggested.toLocaleString()}</button>` : ''}
       </td></tr>`;
     } else {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">No matching pairs found. Adjust budget or switch index above.</td></tr>`;
@@ -1132,6 +1310,7 @@ function renderOptionsChain() {
     return;
   }
   const rows = latestState?.rows || [];
+  const idxConfig = (cfg.indices || []).find(item => item.name === name) || { name };
   const quote = Number(latestState?.underlying_prices?.[name] || 0);
   const details = latestState?.underlying_details?.[name] || {};
 
@@ -1224,18 +1403,22 @@ function renderOptionsChain() {
 
     const ceUrl = fixGrowwUrl(r.groww_ce_url || r.chart_urls?.CE || makeGrowUrl(idxConfig, r.expiry, strike, 'CE', rows));
     const peUrl = fixGrowwUrl(r.groww_pe_url || r.chart_urls?.PE || makeGrowUrl(idxConfig, r.expiry, strike, 'PE', rows));
+    const lotSize = Number(latestState?.market_lot_sizes?.[name] || idxConfig.lot_size) || (name.toUpperCase() === 'SENSEX' ? 20 : (name.toUpperCase() === 'GOLDM' ? 100 : (name.toUpperCase() === 'SILVERM' ? 5 : 65)));
+    const ceAction = Number(r.call) > 0 ? `onclick="openQuickTradeEntry('${encodeURIComponent(name)}','${encodeURIComponent(r.expiry || '')}',${strike},'CE',${Number(r.call)},${lotSize},'${encodeURIComponent(ceUrl)}')"` : '';
+    const peAction = Number(r.put) > 0 ? `onclick="openQuickTradeEntry('${encodeURIComponent(name)}','${encodeURIComponent(r.expiry || '')}',${strike},'PE',${Number(r.put)},${lotSize},'${encodeURIComponent(peUrl)}')"` : '';
 
     htmlRows.push(`
       <tr data-strike="${strike}" class="${isAtm ? 'atm-row' : ''}" ${isAtm ? 'id="chain-atm-row"' : ''}>
-        <!-- 1. Call (CE) — click price to open Groww chart -->
+        <!-- 1. Call (CE) — click price to open a quick paper-trade ticket -->
         <td class="chain-ce-cell" style="text-align: right; padding-right: 18px; cursor: pointer;"
-            onclick="openInGroww('${ceUrl.replace(/'/g, "\\'")}')"
-            title="Click to view Groww chart">
+            ${ceAction}
+            title="Click to open a quick paper-trade ticket">
           ${r.call ? `
           <span class="call-val chain-price-link"
             style="font-size: 13px; font-weight: 700; font-family: 'JetBrains Mono', monospace; border-bottom: 1px dashed rgba(0,210,144,0.5); padding-bottom: 1px;">
             ₹${parseFloat(r.call).toFixed(2)}
           </span>` : '<span style="color: var(--text-dim);">—</span>'}
+          ${r.call ? `<a class="chain-groww-mini" href="${esc(ceUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="Open contract chart on Groww">↗ Groww</a>` : ''}
           ${callOi}
         </td>
 
@@ -1245,15 +1428,16 @@ function renderOptionsChain() {
           ${isAtm ? '<span class="atm-badge" style="margin-left: 6px;">ATM</span>' : ''}
         </td>
 
-        <!-- 3. Put (PE) — click price to open Groww chart -->
+        <!-- 3. Put (PE) — click price to open a quick paper-trade ticket -->
         <td class="chain-pe-cell" style="text-align: left; padding-left: 18px; cursor: pointer;"
-            onclick="openInGroww('${peUrl.replace(/'/g, "\\'")}')"
-            title="Click to view Groww chart">
+            ${peAction}
+            title="Click to open a quick paper-trade ticket">
           ${r.put ? `
           <span class="put-val chain-price-link"
             style="font-size: 13px; font-weight: 700; font-family: 'JetBrains Mono', monospace; border-bottom: 1px dashed rgba(255,75,75,0.5); padding-bottom: 1px;">
             ₹${parseFloat(r.put).toFixed(2)}
           </span>` : '<span style="color: var(--text-dim);">—</span>'}
+          ${r.put ? `<a class="chain-groww-mini" href="${esc(peUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="Open contract chart on Groww">↗ Groww</a>` : ''}
           ${putOi}
         </td>
       </tr>
@@ -1288,6 +1472,78 @@ function renderOptionsChain() {
 }
 
 // ==========================================================================
+let quickTradeSelection = null;
+
+function openQuickTradeEntry(encodedIndex, encodedExpiry, strike, side, livePrice, lotSize, encodedChartUrl) {
+  const index = decodeURIComponent(encodedIndex);
+  const expiry = decodeURIComponent(encodedExpiry || '');
+  const price = Number(livePrice);
+  const unitsPerLot = Number(lotSize) || pnlLotSize({ index });
+  if (!(price > 0)) return showToast('A valid option price is not available for quick entry.', 'error');
+  quickTradeSelection = { index, expiry, strike: Number(strike), side, livePrice: price, lotSize: unitsPerLot, chartUrl: decodeURIComponent(encodedChartUrl || '') };
+  document.getElementById('quickTradeContractLabel').textContent = `${index} · ${expiry || 'Latest expiry'} · ${Number(strike).toLocaleString()} ${side}`;
+  document.getElementById('quickTradeLivePrice').textContent = `₹${price.toFixed(2)}`;
+  document.getElementById('quickTradeEntryPrice').value = price.toFixed(2);
+  document.getElementById('quickTradeLots').value = '1';
+  document.getElementById('quickTradeLotInfo').textContent = `1 lot = ${unitsPerLot.toLocaleString()} units`;
+  const chart = document.getElementById('quickTradeGrowwLink');
+  if (chart) { chart.href = quickTradeSelection.chartUrl || '#'; chart.style.display = quickTradeSelection.chartUrl ? 'inline-block' : 'none'; }
+  document.getElementById('quickTradeError').textContent = '';
+  document.getElementById('quickTradeModal').classList.add('open');
+  updateQuickTradeEstimate();
+}
+
+function closeQuickTradeEntry() {
+  document.getElementById('quickTradeModal').classList.remove('open');
+  quickTradeSelection = null;
+}
+
+function stepQuickTradeLots(delta) {
+  const input = document.getElementById('quickTradeLots');
+  if (!input) return;
+  input.value = String(Math.max(1, (Number(input.value) || 1) + delta));
+  updateQuickTradeEstimate();
+}
+
+function updateQuickTradeEstimate() {
+  if (!quickTradeSelection) return;
+  const price = Number(document.getElementById('quickTradeEntryPrice').value) || 0;
+  const lots = Math.max(0, Math.floor(Number(document.getElementById('quickTradeLots').value) || 0));
+  const required = price * lots * quickTradeSelection.lotSize;
+  const available = paperAvailableBalance();
+  document.getElementById('quickTradeRequired').textContent = `₹${formatMoney(required)}`;
+  document.getElementById('quickTradeAvailable').textContent = `${available < 0 ? '−' : ''}₹${formatMoney(Math.abs(available))}`;
+  document.getElementById('quickTradeLots').max = String(Math.max(1, Math.floor(Math.max(0, available) / Math.max(0.01, price * quickTradeSelection.lotSize))));
+  document.getElementById('quickTradeAddButton').disabled = !(price > 0 && lots > 0 && required <= available + 0.005);
+  document.getElementById('quickTradeError').textContent = required > available + 0.005
+    ? `This quantity needs ₹${formatMoney(required)}; available to trade is ₹${formatMoney(Math.max(0, available))}.` : '';
+}
+
+function submitQuickTradeToPnl() {
+  const selection = quickTradeSelection;
+  if (!selection) return;
+  const entryPrice = Number(document.getElementById('quickTradeEntryPrice').value);
+  const lots = Math.floor(Number(document.getElementById('quickTradeLots').value));
+  const investment = entryPrice * lots * selection.lotSize;
+  if (!(entryPrice > 0) || !(lots > 0) || investment > paperAvailableBalance() + 0.005) return updateQuickTradeEstimate();
+  const position = {
+    id: Date.now() + Math.floor(Math.random() * 1000), opened_at: new Date().toISOString(),
+    index: selection.index, expiry: selection.expiry, isPack: true,
+    strategy: `Quick ${selection.side} Entry`, lot_size: selection.lotSize,
+    spot: Number(latestState?.underlying_prices?.[selection.index]) || 0, target: 0, alerted: false, history: [],
+    legs: [{ key: selection.side, label: selection.side === 'CE' ? 'Call' : 'Put', strike: selection.strike,
+      type: selection.side, moneyness: 'QUICK ENTRY', entryPrice, lots, invested: investment, groww_url: selection.chartUrl }]
+  };
+  pnlPositions.push(position);
+  localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
+  const label = `${selection.index} ${selection.strike} ${selection.side}`;
+  closeQuickTradeEntry();
+  renderPnl();
+  renderPairs();
+  showPageTab('pnl');
+  showToast(`Added ${label} × ${lots} lot${lots === 1 ? '' : 's'} to Position & P&L as a paper trade.`, 'success');
+}
+
 // PnL & Portfolio Tracker
 // ==========================================================================
 let pnlPositions = JSON.parse(localStorage.getItem('tradex.pnlPositions') || '[]');
@@ -2299,6 +2555,7 @@ async function loadClosedTrades() {
     }
     renderClosedTrades();
     updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
+    renderPairs();
   } catch (err) {
     console.error('Could not load closed trades:', err);
     showToast('Could not load local trade history.', 'error');
@@ -2360,6 +2617,7 @@ async function resetTakenTrades() {
     renderPnl();
     renderClosedTrades();
     updatePnlSummary(0, 0, 0, 0);
+    renderPairs();
     showToast('All active and closed trades were removed. Your balance is unchanged.', 'success');
   } catch (err) {
     showToast(`Could not reset trades: ${err.message}`, 'error');
@@ -2378,6 +2636,7 @@ async function deleteClosedTrade(encodedId) {
     closedPnlTrades = closedPnlTrades.filter(trade => String(trade.position_id || trade.position?.id) !== positionId);
     renderClosedTrades();
     updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
+    renderPairs();
     showToast('Trade removed from local history.', 'success');
   } catch (err) {
     showToast(`Could not delete trade: ${err.message}`, 'error');
@@ -2426,6 +2685,7 @@ async function exitPnlPosition(id, options = {}) {
     localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
     renderPnl();
     renderClosedTrades();
+    renderPairs();
     showToast('Paper trade exited and saved to local trade history.', 'success');
   } catch (err) {
     showToast(`Could not save exit: ${err.message}`, 'error');
@@ -2555,6 +2815,7 @@ function savePnlPosition() {
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   closePnlModal();
   renderPnl();
+  renderPairs();
   showToast('Options position saved!', 'success');
 }
 
@@ -2591,6 +2852,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   renderPnl();
+  renderPairs();
   showPageTab('pnl');
   showToast(`Added ${index} ${callStrike} CE + ${putStrike} PE as one paper position.`, 'success');
 }
@@ -2662,6 +2924,7 @@ function saveEditedPnlPosition() {
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   closeEditPnlPosition();
   renderPnl();
+  renderPairs();
   showToast('Position entry and lot sizes updated.', 'success');
 }
 
@@ -2669,6 +2932,7 @@ function removePnlPosition(id) {
   pnlPositions = pnlPositions.filter(x => x.id !== id);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   renderPnl();
+  renderPairs();
   showToast('Position removed.', 'info');
 }
 
@@ -2884,6 +3148,8 @@ async function loadPaperAccount() {
     const account = await api('/api/paper-account');
     paperAccountBalance = Math.max(0, Number(account.balance) || 0);
     updatePnlSummary(0, 0, pnlPositions.length, 0);
+    updateTerminalBalanceDisplay();
+    renderPairs();
   } catch (err) {
     console.warn('Paper-trading balance could not be loaded:', err);
   }
