@@ -53,6 +53,8 @@ SHEETS_MIN_WRITE_INTERVAL_SECONDS = 60.0
 MARKET_TIMEZONE = ZoneInfo("Asia/Kolkata")
 MARKET_START = datetime_time(9, 15)
 MARKET_END = datetime_time(15, 39)
+MCX_START = datetime_time(9, 0)
+MCX_END = datetime_time(23, 30)
 app = Flask(__name__)
 # Provide a test_client method if missing (Werkzeug fallback)
 # Test client shim removed; Flask provides its own test_client.
@@ -1020,8 +1022,19 @@ def poll_loop() -> None:
                         session_day -= timedelta(days=1)
                         while session_day.weekday() >= 5:
                             session_day -= timedelta(days=1)
-                    if section_enabled("pnl") and instrument_enabled("SENSEX"):
+                    # SENSEX chart backfill is CPU/network heavy and uses this
+                    # same worker. Do not let it starve MCX quote polling while
+                    # Gold/Silver options are trading after the equity close.
+                    mcx_session_active = (
+                        local_now.weekday() < 5
+                        and MCX_START <= local_now.time().replace(tzinfo=None) <= MCX_END
+                    )
+                    if section_enabled("pnl") and instrument_enabled("SENSEX") and not mcx_session_active:
                         run_offhours_chart_history(session_day.isoformat())
+                    elif mcx_session_active:
+                        with lock:
+                            state["scanning"] = False
+                            state["scan_stage"] = "Refreshing MCX options (market open)"
                     refresh_event.wait(30)
                     refresh_event.clear()
                     continue
