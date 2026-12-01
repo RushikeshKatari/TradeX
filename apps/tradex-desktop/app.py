@@ -140,6 +140,46 @@ def load_workloads() -> dict[str, dict[str, bool]]:
 
 workloads = load_workloads()
 
+DEFAULT_MIDPOINT_ALERTS = {"enabled": True, "below": 20.0, "above": 30.0, "sound": "chime"}
+MIDPOINT_ALERTS_PATH = DATA_DIR / "midpoint_alerts.json"
+
+
+def load_midpoint_alerts() -> dict[str, Any]:
+    try:
+        saved = json.loads(MIDPOINT_ALERTS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {
+        "enabled": bool(saved.get("enabled", DEFAULT_MIDPOINT_ALERTS["enabled"])),
+        "below": max(0.0, min(100000.0, float(saved.get("below", DEFAULT_MIDPOINT_ALERTS["below"]) or 0))),
+        "above": max(0.0, min(100000.0, float(saved.get("above", DEFAULT_MIDPOINT_ALERTS["above"]) or 0))),
+        "sound": saved.get("sound") if saved.get("sound") in {"chime", "pulse", "siren", "soft"} else "chime",
+    }
+
+
+midpoint_alerts = load_midpoint_alerts()
+
+
+def save_midpoint_alerts(data: dict[str, Any]) -> dict[str, Any]:
+    global midpoint_alerts
+    incoming = data if isinstance(data, dict) else {}
+    current = midpoint_alerts
+    try:
+        below = max(0.0, min(100000.0, float(incoming.get("below", current["below"]))))
+        above = max(0.0, min(100000.0, float(incoming.get("above", current["above"]))))
+    except (TypeError, ValueError):
+        below, above = current["below"], current["above"]
+    updated = {
+        "enabled": bool(incoming.get("enabled", current["enabled"])),
+        "below": below,
+        "above": above,
+        "sound": incoming.get("sound") if incoming.get("sound") in {"chime", "pulse", "siren", "soft"} else current["sound"],
+    }
+    with lock:
+        midpoint_alerts = updated
+        MIDPOINT_ALERTS_PATH.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+    return updated
+
 
 def section_enabled(section: str) -> bool:
     with lock:
@@ -1404,6 +1444,18 @@ def update_workloads():
     return jsonify(ok=True, **save_workloads(data))
 
 
+@app.get("/api/midpoint-alerts")
+def get_midpoint_alert_settings():
+    with lock:
+        return jsonify(midpoint_alerts)
+
+
+@app.post("/api/midpoint-alerts")
+def update_midpoint_alert_settings():
+    data = request.get_json(force=True)
+    return jsonify(ok=True, **save_midpoint_alerts(data))
+
+
 @app.post("/api/config")
 def update_config():
     data = request.get_json(force=True)
@@ -1556,6 +1608,9 @@ def get_state():
         result["underlying_prices"] = {}
         result["underlying_details"] = {}
     result["workloads"] = workloads
+    with lock:
+        result["midpoint_alerts"] = dict(midpoint_alerts)
+    result["refresh_seconds"] = float(config.get("refresh_seconds", 2.0))
     # Full chains are fetched on demand by each Portfolio PnL card. Keep the
     # fast dashboard polling payload compact.
     result.pop("option_chain_rows", None)
@@ -1591,6 +1646,34 @@ def get_state():
                                    if str(key).strip().upper() in enabled_names}
     result["underlying_details"] = {key: value for key, value in result.get("underlying_details", {}).items()
                                     if str(key).strip().upper() in enabled_names}
+    alert_settings = result.get("midpoint_alerts", DEFAULT_MIDPOINT_ALERTS)
+    midpoint_entry = None
+    if result.get("enabled") and alert_settings.get("enabled") and not result.get("is_cached"):
+        prices = result.get("underlying_prices", {})
+        for market in sorted(enabled_names):
+            try:
+                spot_value = prices.get(market, 0)
+                spot = float(spot_value.get("price", spot_value.get("ltp", 0)) if isinstance(spot_value, dict) else spot_value)
+            except (TypeError, ValueError):
+                continue
+            market_rows = [row for row in result.get("rows", []) if str(row.get("index", "")).strip().upper() == market]
+            expiries = sorted({str(row.get("expiry", "")).strip() for row in market_rows if row.get("expiry")})
+            if expiries:
+                market_rows = [row for row in market_rows if str(row.get("expiry", "")).strip() == expiries[0]]
+            strikes = sorted({float(row.get("strike", 0)) for row in market_rows if float(row.get("strike", 0) or 0) > 0})
+            upper_index = next((i for i, strike in enumerate(strikes) if strike > spot), -1)
+            if spot <= 0 or upper_index < 1:
+                continue
+            lower, upper = strikes[upper_index - 1], strikes[upper_index]
+            midpoint = (lower + upper) / 2
+            zone_low = midpoint - float(alert_settings.get("below", 20))
+            zone_high = midpoint + float(alert_settings.get("above", 30))
+            if zone_low <= spot <= zone_high:
+                midpoint_entry = {"active": True, "market": market, "spot": spot, "lower": lower, "upper": upper,
+                                  "midpoint": midpoint, "zone_low": zone_low, "zone_high": zone_high,
+                                  "key": f"{market}|{expiries[0] if expiries else ''}|{lower}|{upper}"}
+                break
+    result["midpoint_entry"] = midpoint_entry or {"active": False}
     if not result.get("enabled"):
         result["rows"] = []
         result["underlying_prices"] = {}

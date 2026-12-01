@@ -388,10 +388,31 @@ let entryAlertAudioContext = null;
 let entryAlertSoundReady = false;
 let entryAlertActiveKey = localStorage.getItem('tradex.centerEntryActiveKey') || '';
 let entryAlertBandRestored = false;
+let entryAlertSoundTimer = null;
+let entryAlertMuted = false;
+let entryAlertSoundRestored = false;
+let entryAlertDetails = null;
+try { entryAlertDetails = JSON.parse(localStorage.getItem('tradex.centerEntryDetails') || 'null'); } catch (_) {}
+let midpointAlertPrefs = { enabled: true, below: 20, above: 30, sound: 'chime' };
+
+function applyMidpointAlertSettings(settings) {
+  if (!settings || typeof settings !== 'object') return;
+  midpointAlertPrefs = {
+    enabled: settings.enabled !== false,
+    below: Math.max(0, Number(settings.below) || 0),
+    above: Math.max(0, Number(settings.above) || 0),
+    sound: ['chime', 'pulse', 'siren', 'soft'].includes(settings.sound) ? settings.sound : 'chime'
+  };
+  localStorage.setItem('tradex.centerEntryAlertsEnabled', String(midpointAlertPrefs.enabled));
+  localStorage.setItem('tradex.centerEntryBand', JSON.stringify({ below: midpointAlertPrefs.below, above: midpointAlertPrefs.above }));
+  localStorage.setItem('tradex.centerEntrySound', midpointAlertPrefs.sound);
+  entryAlertBandRestored = true;
+  entryAlertSoundRestored = true;
+}
 
 function saveEntryAlertBand() {
-  const below = Math.max(0, Number(document.getElementById('entryAlertBelow')?.value) || 0);
-  const above = Math.max(0, Number(document.getElementById('entryAlertAbove')?.value) || 0);
+  const below = Math.max(0, Number(document.getElementById('entryAlertBelow')?.value ?? midpointAlertPrefs.below) || 0);
+  const above = Math.max(0, Number(document.getElementById('entryAlertAbove')?.value ?? midpointAlertPrefs.above) || 0);
   localStorage.setItem('tradex.centerEntryBand', JSON.stringify({ below, above }));
   renderPairs();
 }
@@ -401,10 +422,61 @@ function setEntryAlertsEnabled(enabled) {
   if (!enabled) {
     entryAlertActiveKey = '';
     localStorage.removeItem('tradex.centerEntryActiveKey');
+    localStorage.removeItem('tradex.centerEntryDetails');
+    entryAlertDetails = null;
+    stopMidpointAlertSound();
+    setMidpointLiveBanner(false);
     const status = document.getElementById('midpointAlertStatus');
     if (status) status.textContent = 'Midpoint entry alerts are off.';
   }
   renderPairs();
+}
+
+function setEntryAlertSound(sound) {
+  const supported = ['chime', 'pulse', 'siren', 'soft'];
+  const selected = supported.includes(sound) ? sound : 'chime';
+  localStorage.setItem('tradex.centerEntrySound', selected);
+  if (entryAlertSoundReady && entryAlertActiveKey && !entryAlertMuted) startMidpointAlertSound();
+  else if (entryAlertSoundReady) playMidpointAlertSound();
+}
+
+function setMidpointLiveBanner(active, message = '', waiting = false) {
+  const banner = document.getElementById('midpointLiveBanner');
+  const chainPanel = document.getElementById('liveOptionsChainCard');
+  const alertsEnabled = localStorage.getItem('tradex.centerEntryAlertsEnabled') !== 'false';
+  if (chainPanel) chainPanel.classList.toggle('midpoint-zone-active', !!active && !waiting && alertsEnabled && !!entryAlertActiveKey);
+  if (!banner) return;
+  banner.hidden = !active;
+  banner.classList.toggle('is-waiting', !!waiting);
+  const text = document.getElementById('midpointLiveBannerText');
+  const state = document.getElementById('midpointLiveBannerState');
+  const button = document.getElementById('midpointLiveBannerSound');
+  if (text && message) text.textContent = message;
+  if (state) state.textContent = waiting ? 'WAITING FOR LIVE PRICE' : 'LIVE';
+  if (button) button.textContent = entryAlertMuted ? 'Play sound' : 'Mute sound';
+}
+
+function stopMidpointAlertSound() {
+  if (entryAlertSoundTimer) clearInterval(entryAlertSoundTimer);
+  entryAlertSoundTimer = null;
+}
+
+function startMidpointAlertSound() {
+  if (!entryAlertSoundReady || entryAlertMuted || !entryAlertActiveKey) return;
+  if (entryAlertSoundTimer) return;
+  playMidpointAlertSound();
+  entryAlertSoundTimer = setInterval(playMidpointAlertSound, 1250);
+}
+
+async function toggleMidpointAlertSound() {
+  entryAlertMuted = !entryAlertMuted;
+  const button = document.getElementById('midpointLiveBannerSound');
+  if (button) button.textContent = entryAlertMuted ? 'Play sound' : 'Mute sound';
+  if (entryAlertMuted) stopMidpointAlertSound();
+  else {
+    if (!entryAlertSoundReady) await enableEntryAlertSound();
+    startMidpointAlertSound();
+  }
 }
 
 async function enableEntryAlertSound() {
@@ -418,7 +490,8 @@ async function enableEntryAlertSound() {
     if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
     const button = document.getElementById('entryAlertSoundButton');
     if (button) button.textContent = '🔔 Sound enabled';
-    if (entryAlertSoundReady) playMidpointAlertSound();
+    if (entryAlertSoundReady && entryAlertActiveKey) startMidpointAlertSound();
+    else if (entryAlertSoundReady) playMidpointAlertSound();
     showToast(entryAlertSoundReady ? 'Entry alert sound is enabled.' : 'Browser notifications enabled. Allow sound playback in Chrome if the alert is silent.', 'success');
   } catch (err) {
     showToast(`Could not enable alert sound: ${err.message}`, 'error');
@@ -426,20 +499,28 @@ async function enableEntryAlertSound() {
 }
 
 function playMidpointAlertSound() {
-  if (!entryAlertSoundReady || !entryAlertAudioContext) return;
+  if (!entryAlertSoundReady || !entryAlertAudioContext || entryAlertMuted) return;
   const startAt = entryAlertAudioContext.currentTime;
-  [0, 0.32, 0.64].forEach((offset, index) => {
+  const selected = localStorage.getItem('tradex.centerEntrySound') || 'chime';
+  const patterns = {
+    chime: { notes: [[0, 880, .24], [.28, 660, .24], [.56, 988, .3]], wave: 'sine', volume: .20 },
+    pulse: { notes: [[0, 740, .10], [.18, 740, .10], [.36, 740, .10]], wave: 'square', volume: .09 },
+    siren: { notes: [[0, 560, .18], [.2, 760, .18], [.4, 960, .28]], wave: 'sawtooth', volume: .07 },
+    soft: { notes: [[0, 523, .34], [.38, 659, .42]], wave: 'sine', volume: .12 }
+  };
+  const pattern = patterns[selected] || patterns.chime;
+  pattern.notes.forEach(([offset, frequency, duration]) => {
     const oscillator = entryAlertAudioContext.createOscillator();
     const gain = entryAlertAudioContext.createGain();
-    oscillator.type = 'sine';
-    oscillator.frequency.value = index === 1 ? 740 : 880;
+    oscillator.type = pattern.wave;
+    oscillator.frequency.value = frequency;
     gain.gain.setValueAtTime(0.0001, startAt + offset);
-    gain.gain.exponentialRampToValueAtTime(0.24, startAt + offset + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + offset + 0.23);
+    gain.gain.exponentialRampToValueAtTime(pattern.volume, startAt + offset + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + offset + duration);
     oscillator.connect(gain);
     gain.connect(entryAlertAudioContext.destination);
     oscillator.start(startAt + offset);
-    oscillator.stop(startAt + offset + 0.24);
+    oscillator.stop(startAt + offset + duration + 0.01);
   });
 }
 
@@ -457,60 +538,103 @@ function updateMidpointEntryAlert(name, expiry, spot, strikes, live) {
     } catch (_) {}
   }
   const enabledInput = document.getElementById('entryAlertsEnabled');
-  const enabled = localStorage.getItem('tradex.centerEntryAlertsEnabled') !== 'false';
+  const enabled = midpointAlertPrefs.enabled && localStorage.getItem('tradex.centerEntryAlertsEnabled') !== 'false';
   if (enabledInput) enabledInput.checked = enabled;
+  if (!entryAlertSoundRestored) {
+    entryAlertSoundRestored = true;
+    const soundSelect = document.getElementById('entryAlertSoundSelect');
+    if (soundSelect) soundSelect.value = localStorage.getItem('tradex.centerEntrySound') || 'chime';
+  }
   const summary = document.getElementById('midpointEntrySummary');
   const status = document.getElementById('midpointAlertStatus');
-  if (!summary || !status) return;
+  const setSummary = value => { if (summary) summary.textContent = value; };
+  const setStatus = value => { if (status) status.textContent = value; };
   if (!strikes || strikes.length < 2 || !(spot > 0)) {
-    summary.textContent = 'Waiting for adjacent strikes…';
-    status.textContent = live ? 'Waiting for a live underlying price and adjacent contracts.' : 'Live prices are paused or unavailable; midpoint alerts are waiting.';
-    entryAlertActiveKey = '';
-    localStorage.removeItem('tradex.centerEntryActiveKey');
+    setSummary('Waiting for adjacent strikes…');
+    setStatus(live ? 'Waiting for a live underlying price and adjacent contracts.' : 'Live prices are paused or unavailable; midpoint alerts are waiting.');
+    if (entryAlertActiveKey && entryAlertDetails) {
+      setMidpointLiveBanner(true, entryAlertDetails.message, true);
+      stopMidpointAlertSound();
+    }
     return;
   }
   const upperIndex = strikes.findIndex(strike => strike > spot);
   if (upperIndex < 1) {
-    summary.textContent = `Spot ₹${formatMoney(spot)} is outside the listed strike range.`;
-    status.textContent = live ? 'No adjacent strike pair is available around the live price.' : 'Live prices are paused or unavailable; midpoint alerts are waiting.';
-    entryAlertActiveKey = '';
-    localStorage.removeItem('tradex.centerEntryActiveKey');
+    setSummary(`Spot ₹${formatMoney(spot)} is outside the listed strike range.`);
+    setStatus(live ? 'No adjacent strike pair is available around the live price.' : 'Live prices are paused or unavailable; midpoint alerts are waiting.');
+    if (live && entryAlertActiveKey) clearMidpointEntryAlert();
+    else if (entryAlertActiveKey && entryAlertDetails) setMidpointLiveBanner(true, entryAlertDetails.message, true);
     return;
   }
   const lower = Number(strikes[upperIndex - 1]);
   const upper = Number(strikes[upperIndex]);
   const midpoint = (lower + upper) / 2;
-  const below = Math.max(0, Number(document.getElementById('entryAlertBelow')?.value) || 0);
-  const above = Math.max(0, Number(document.getElementById('entryAlertAbove')?.value) || 0);
+  const below = Math.max(0, Number(document.getElementById('entryAlertBelow')?.value ?? midpointAlertPrefs.below) || 0);
+  const above = Math.max(0, Number(document.getElementById('entryAlertAbove')?.value ?? midpointAlertPrefs.above) || 0);
   const zoneLow = midpoint - below;
   const zoneHigh = midpoint + above;
   const inZone = live && spot >= zoneLow && spot <= zoneHigh;
   const key = `${String(name).toUpperCase()}|${expiry}|${lower}|${upper}`;
-  summary.textContent = `${name} ${lower} / ${upper} · midpoint ₹${formatMoney(midpoint)} · entry zone ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)}`;
-  status.textContent = !live
+  setSummary(`${name} ${lower} / ${upper} · midpoint ₹${formatMoney(midpoint)} · entry zone ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)}`);
+  setStatus(!live
     ? 'Live prices are paused or unavailable; no entry alert will fire until the feed is live.'
     : inZone ? `Live price ₹${formatMoney(spot)} is inside the entry zone. Review the balance-filtered pair list.`
-      : `Live price ₹${formatMoney(spot)} · waiting for ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)}.`;
+      : `Live price ₹${formatMoney(spot)} · waiting for ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)}.`);
   if (!enabled) {
-    status.textContent = 'Midpoint alerts are off.';
-    entryAlertActiveKey = '';
-    localStorage.removeItem('tradex.centerEntryActiveKey');
+    setStatus('Midpoint alerts are off.');
+    clearMidpointEntryAlert();
+    return;
+  }
+  if (!live) {
+    if (entryAlertActiveKey && entryAlertDetails) setMidpointLiveBanner(true, entryAlertDetails.message, true);
+    stopMidpointAlertSound();
     return;
   }
   if (!inZone) {
-    entryAlertActiveKey = '';
-    localStorage.removeItem('tradex.centerEntryActiveKey');
+    clearMidpointEntryAlert();
     return;
   }
-  if (entryAlertActiveKey === key) return;
+  const message = `Good time to review entry: ${name} is ₹${formatMoney(spot)}, inside ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)} around midpoint ₹${formatMoney(midpoint)} (${lower}–${upper}).`;
+  if (entryAlertActiveKey === key) {
+    entryAlertDetails = { key, message };
+    localStorage.setItem('tradex.centerEntryDetails', JSON.stringify(entryAlertDetails));
+    setMidpointLiveBanner(true, message, false);
+    startMidpointAlertSound();
+    return;
+  }
   entryAlertActiveKey = key;
   localStorage.setItem('tradex.centerEntryActiveKey', key);
-  const message = `Good time to review entry: ${name} is ₹${formatMoney(spot)}, inside ₹${formatMoney(zoneLow)}–₹${formatMoney(zoneHigh)} around midpoint ₹${formatMoney(midpoint)} (${lower}–${upper}).`;
+  entryAlertDetails = { key, message };
+  localStorage.setItem('tradex.centerEntryDetails', JSON.stringify(entryAlertDetails));
+  entryAlertMuted = false;
+  setMidpointLiveBanner(true, message, false);
   showToast(message, 'success');
-  playMidpointAlertSound();
+  startMidpointAlertSound();
   if ('Notification' in window && Notification.permission === 'granted') {
     new Notification('TradeX · Midpoint entry zone', { body: message, tag: `tradex-entry-${key}` });
   }
+}
+
+function clearMidpointEntryAlert() {
+  entryAlertActiveKey = '';
+  entryAlertDetails = null;
+  localStorage.removeItem('tradex.centerEntryActiveKey');
+  localStorage.removeItem('tradex.centerEntryDetails');
+  stopMidpointAlertSound();
+  setMidpointLiveBanner(false);
+}
+
+function evaluateMidpointAlertFromState(state) {
+  if (!state) return;
+  const name = getSelectedPairIndex();
+  if (!name) return;
+  const rows = (state.rows || []).filter(row => row.index === name);
+  const expiry = getLatestExpiry(name, rows);
+  const strikes = [...new Set(rows.filter(row => !expiry || String(row.expiry) === String(expiry)).map(row => Number(row.strike)).filter(value => value > 0))].sort((a, b) => a - b);
+  const quote = state.underlying_prices?.[name];
+  const spot = Number(typeof quote === 'object' ? (quote.price ?? quote.ltp ?? quote.value) : quote) || 0;
+  const live = state.enabled === true && state.is_cached !== true && spot > 0;
+  updateMidpointEntryAlert(name, expiry, spot, strikes, live);
 }
 
 // ==========================================================================
@@ -3365,7 +3489,9 @@ async function poll() {
 
     latestState = s;
     window.latestState = s;
+    applyMidpointAlertSettings(s.midpoint_alerts);
     if (s.workloads && JSON.stringify(s.workloads) !== JSON.stringify(tradeXWorkloads)) applyWorkloads(s.workloads);
+    evaluateMidpointAlertFromState(s);
 
     // Update Scraping Button & Indicator
     const scraperStateChanged = scrapingOn !== !!s.enabled;

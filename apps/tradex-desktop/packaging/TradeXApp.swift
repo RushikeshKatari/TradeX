@@ -1,16 +1,40 @@
 import AppKit
+import Foundation
 
 @main
-final class TradeXApp: NSObject, NSApplicationDelegate {
+final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var window: NSWindow!
     private var backend: Process?
     private var stateTimer: Timer?
+    private var countdownTimer: Timer?
     private var scrapingSwitch: NSSwitch!
     private var statusLabel: NSTextField!
-    // Keep the dashboard on its original browser origin so localStorage-backed
-    // Portfolio PnL positions survive app upgrades and relaunches.
+    private var countdownLabel: NSTextField!
+    private var alertStatusLabel: NSTextField!
+    private var sectionControls: [String: NSButton] = [:]
+    private var marketControls: [String: NSButton] = [:]
+    private var alertSwitch: NSSwitch!
+    private var alertBelow: NSTextField!
+    private var alertAbove: NSTextField!
+    private var soundPicker: NSPopUpButton!
+    private var lastUpdate: Date?
+    private var refreshSeconds: Double = 2
+    private var isScanning = false
+    private var hasActiveFeed = false
+    private var pendingSettings = false
+    private var activeAlertKey = ""
+    private var alertSoundTimer: Timer?
     private let port = 8766
-    private var sendingToggle = false
+    private let defaults = UserDefaults.standard
+
+    private let sectionNames: [(String, String)] = [
+        ("terminal", "Terminal & Pairs"), ("pnl", "Position PnL"),
+        ("technical", "Technical Analysis"), ("gold_liquidity", "Gold Liquidity")
+    ]
+    private let marketNames: [(String, String)] = [
+        ("NIFTY", "NIFTY"), ("SENSEX", "SENSEX"),
+        ("GOLDM", "Gold Mini"), ("SILVERM", "Silver Mini")
+    ]
 
     static func main() {
         let app = NSApplication.shared
@@ -22,36 +46,140 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         buildWindow()
-        scrapingSwitch.state = .off
-        statusLabel.stringValue = "Backend is OFF"
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.refreshState() }
+        restoreControls()
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.refreshState() }
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.updateCountdown() }
+    }
+
+    private func addLabel(_ title: String, x: CGFloat, y: CGFloat, width: CGFloat, size: CGFloat = 12, weight: NSFont.Weight = .regular) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: size, weight: weight)
+        label.frame = NSRect(x: x, y: y, width: width, height: max(18, size + 5))
+        window.contentView?.addSubview(label)
+        return label
+    }
+
+    private func addCheckbox(_ title: String, key: String, tag: Int, x: CGFloat, y: CGFloat, section: Bool) {
+        let control = NSButton(checkboxWithTitle: title, target: self, action: #selector(settingChanged(_:)))
+        control.identifier = NSUserInterfaceItemIdentifier(key)
+        control.tag = tag
+        control.frame = NSRect(x: x, y: y, width: 250, height: 24)
+        if section { sectionControls[key] = control } else { marketControls[key] = control }
+        window.contentView?.addSubview(control)
+    }
+
+    private func addSeparator(y: CGFloat) {
+        let line = NSBox(frame: NSRect(x: 24, y: y, width: 532, height: 1))
+        line.boxType = .separator
+        window.contentView?.addSubview(line)
     }
 
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 180),
-                          styleMask: [.titled, .closable, .miniaturizable],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 735),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
-        window.title = "TradeX Scraper"
+        window.title = "TradeX"
         window.center()
+        window.minSize = NSSize(width: 580, height: 735)
+        window.maxSize = NSSize(width: 580, height: 735)
 
-        let title = NSTextField(labelWithString: "Backend scraping")
-        title.font = .systemFont(ofSize: 19, weight: .semibold)
-        title.frame = NSRect(x: 28, y: 108, width: 230, height: 28)
-
-        scrapingSwitch = NSSwitch(frame: NSRect(x: 284, y: 102, width: 50, height: 32))
+        addLabel("TradeX", x: 26, y: 690, width: 300, size: 23, weight: .bold)
+        addLabel("Backend scraping", x: 28, y: 652, width: 235, size: 14, weight: .semibold)
+        scrapingSwitch = NSSwitch(frame: NSRect(x: 500, y: 646, width: 50, height: 32))
         scrapingSwitch.target = self
         scrapingSwitch.action = #selector(toggleScraping(_:))
-
-        statusLabel = NSTextField(labelWithString: "Connecting to scraper…")
-        statusLabel.font = .systemFont(ofSize: 12)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.frame = NSRect(x: 28, y: 64, width: 320, height: 22)
-
-        window.contentView?.addSubview(title)
         window.contentView?.addSubview(scrapingSwitch)
-        window.contentView?.addSubview(statusLabel)
+        statusLabel = addLabel("Scraping is OFF", x: 28, y: 620, width: 510, size: 12)
+        statusLabel.textColor = .secondaryLabelColor
+        countdownLabel = addLabel("Price updates are paused", x: 28, y: 596, width: 510, size: 12, weight: .medium)
+        countdownLabel.textColor = .systemTeal
+
+        addSeparator(y: 580)
+        addLabel("SECTIONS", x: 28, y: 550, width: 220, size: 11, weight: .bold)
+        addCheckbox("Terminal & Pairs", key: "terminal", tag: 100, x: 28, y: 520, section: true)
+        addCheckbox("Position PnL", key: "pnl", tag: 101, x: 300, y: 520, section: true)
+        addCheckbox("Technical Analysis", key: "technical", tag: 102, x: 28, y: 490, section: true)
+        addCheckbox("Gold Liquidity", key: "gold_liquidity", tag: 103, x: 300, y: 490, section: true)
+
+        addSeparator(y: 468)
+        addLabel("MARKETS", x: 28, y: 438, width: 220, size: 11, weight: .bold)
+        addCheckbox("NIFTY", key: "NIFTY", tag: 200, x: 28, y: 408, section: false)
+        addCheckbox("SENSEX", key: "SENSEX", tag: 201, x: 300, y: 408, section: false)
+        addCheckbox("Gold Mini", key: "GOLDM", tag: 202, x: 28, y: 378, section: false)
+        addCheckbox("Silver Mini", key: "SILVERM", tag: 203, x: 300, y: 378, section: false)
+
+        addSeparator(y: 356)
+        addLabel("MIDPOINT ENTRY ALERT", x: 28, y: 326, width: 290, size: 11, weight: .bold)
+        alertSwitch = NSSwitch(frame: NSRect(x: 500, y: 319, width: 50, height: 32))
+        alertSwitch.target = self
+        alertSwitch.action = #selector(alertSettingsChanged(_:))
+        window.contentView?.addSubview(alertSwitch)
+
+        addLabel("Range below midpoint (₹)", x: 28, y: 283, width: 220, size: 11)
+        alertBelow = NSTextField(string: "20")
+        alertBelow.frame = NSRect(x: 28, y: 253, width: 210, height: 26)
+        alertBelow.delegate = self
+        alertBelow.target = self
+        alertBelow.action = #selector(alertSettingsChanged(_:))
+        window.contentView?.addSubview(alertBelow)
+
+        addLabel("Range above midpoint (₹)", x: 300, y: 283, width: 220, size: 11)
+        alertAbove = NSTextField(string: "30")
+        alertAbove.frame = NSRect(x: 300, y: 253, width: 210, height: 26)
+        alertAbove.delegate = self
+        alertAbove.target = self
+        alertAbove.action = #selector(alertSettingsChanged(_:))
+        window.contentView?.addSubview(alertAbove)
+
+        addLabel("Alert sound", x: 28, y: 215, width: 180, size: 11)
+        soundPicker = NSPopUpButton(frame: NSRect(x: 28, y: 182, width: 260, height: 28), pullsDown: false)
+        soundPicker.addItems(withTitles: ["Classic chime", "Quick pulse", "Rising siren", "Soft bell"])
+        soundPicker.target = self
+        soundPicker.action = #selector(alertSettingsChanged(_:))
+        window.contentView?.addSubview(soundPicker)
+        addLabel("Alerts and market controls are saved with this app.", x: 28, y: 151, width: 500, size: 10).textColor = .secondaryLabelColor
+        alertStatusLabel = addLabel("Midpoint alert: idle", x: 28, y: 125, width: 500, size: 11, weight: .medium)
+        alertStatusLabel.textColor = .secondaryLabelColor
+
+        let dashboardButton = NSButton(title: "Open TradeX Dashboard", target: self, action: #selector(openDashboardButton(_:)))
+        dashboardButton.bezelStyle = .rounded
+        dashboardButton.frame = NSRect(x: 28, y: 32, width: 200, height: 32)
+        window.contentView?.addSubview(dashboardButton)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func restoreControls() {
+        alertSwitch.state = .on
+        alertBelow.stringValue = "20"
+        alertAbove.stringValue = "30"
+        soundPicker.selectItem(at: 0)
+        if defaults.bool(forKey: "native.workloads.saved") {
+            for (key, control) in sectionControls { control.state = defaults.bool(forKey: "section.\(key)") ? .on : .off }
+            for (key, control) in marketControls { control.state = defaults.bool(forKey: "market.\(key)") ? .on : .off }
+        } else {
+            applyWorkloads(readDataJSON("workloads.json"))
+        }
+        if defaults.bool(forKey: "native.alerts.saved") {
+            alertSwitch.state = defaults.object(forKey: "alert.enabled") as? Bool == false ? .off : .on
+            alertBelow.stringValue = String(defaults.object(forKey: "alert.below") as? Double ?? 20)
+            alertAbove.stringValue = String(defaults.object(forKey: "alert.above") as? Double ?? 30)
+            let sound = defaults.string(forKey: "alert.sound") ?? "chime"
+            soundPicker.selectItem(at: ["chime", "pulse", "siren", "soft"].firstIndex(of: sound) ?? 0)
+        } else {
+            applyAlerts(readDataJSON("midpoint_alerts.json"))
+        }
+        scrapingSwitch.state = .off
+        statusLabel.stringValue = "Backend is OFF"
+        updateCountdown()
+    }
+
+    private func readDataJSON(_ name: String) -> [String: Any]? {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/TradeX/data", isDirectory: true)
+            .appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     private func startBackend() throws {
@@ -88,9 +216,10 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if self.backend === terminated { self.backend = nil }
-                if !self.sendingToggle {
+                if self.scrapingSwitch?.state == .on {
                     self.scrapingSwitch?.state = .off
-                    self.statusLabel?.stringValue = "Backend is OFF"
+                    self.statusLabel?.stringValue = "Backend stopped"
+                    self.updateCountdown()
                 }
             }
         }
@@ -99,8 +228,6 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleScraping(_ sender: NSSwitch) {
-        guard !sendingToggle else { return }
-        sendingToggle = true
         sender.isEnabled = false
         let enabled = sender.state == .on
         if enabled {
@@ -113,21 +240,20 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
                     let actualEnabled = result?["enabled"] as? Bool ?? false
                     let ok = error == nil && (response as? HTTPURLResponse)?.statusCode == 200 && actualEnabled
                     DispatchQueue.main.async {
-                        self.sendingToggle = false
                         sender.isEnabled = true
                         guard ok else {
                             sender.state = .off
                             self.backend?.terminate()
                             self.statusLabel.stringValue = "Could not start the backend"
+                            self.updateCountdown()
                             return
                         }
                         sender.state = .on
-                        self.statusLabel.stringValue = "Scraping is ON · opening dashboard in Chrome…"
-                        self.openDashboardInChrome()
+                        self.statusLabel.stringValue = "Scraping is ON · opening dashboard…"
+                        self.synchronizeSettingsAndOpenDashboard()
                     }
                 }
             } catch {
-                sendingToggle = false
                 sender.isEnabled = true
                 sender.state = .off
                 statusLabel.stringValue = "Could not start the backend"
@@ -135,20 +261,110 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
             }
         } else {
             statusLabel.stringValue = "Stopping backend…"
+            stopAlertSound()
             postJSON(path: "/api/shutdown", body: [:], retries: 0) { [weak self] _, _, _ in
                 guard let self = self else { return }
                 DispatchQueue.main.async {
                     self.waitForBackendExit(attempt: 0) {
-                        self.sendingToggle = false
                         sender.isEnabled = true
                         sender.state = .off
-                        self.statusLabel.stringValue = self.backend?.isRunning == true
-                            ? "Backend did not stop · force stopping…"
-                            : "Scraping is OFF · backend stopped"
+                        self.statusLabel.stringValue = self.backend?.isRunning == true ? "Backend did not stop · force stopping…" : "Scraping is OFF · backend stopped"
+                        self.updateCountdown()
                     }
                 }
             }
         }
+    }
+
+    private func synchronizeSettingsAndOpenDashboard() {
+        let syncAlerts: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            if self.defaults.bool(forKey: "native.alerts.saved") {
+                self.postJSON(path: "/api/midpoint-alerts", body: self.alertPayload(), retries: 20) { _, _, _ in
+                    DispatchQueue.main.async { self.openDashboardInChrome() }
+                }
+            } else {
+                self.getJSON(path: "/api/midpoint-alerts") { alerts in
+                    DispatchQueue.main.async {
+                        self.applyAlerts(alerts)
+                        self.openDashboardInChrome()
+                    }
+                }
+            }
+        }
+        if defaults.bool(forKey: "native.workloads.saved") {
+            postJSON(path: "/api/workloads", body: workloadPayload(), retries: 20) { _, _, _ in syncAlerts() }
+        } else {
+            getJSON(path: "/api/workloads") { [weak self] workloads in
+                guard let self = self else { return }
+                DispatchQueue.main.async {
+                    self.applyWorkloads(workloads)
+                    syncAlerts()
+                }
+            }
+        }
+    }
+
+    private func workloadPayload() -> [String: Any] {
+        var sections: [String: Bool] = [:]
+        var instruments: [String: Bool] = [:]
+        for (key, control) in sectionControls { sections[key] = control.state == .on }
+        for (key, control) in marketControls { instruments[key] = control.state == .on }
+        return ["sections": sections, "instruments": instruments]
+    }
+
+    private func alertPayload() -> [String: Any] {
+        let sounds = ["chime", "pulse", "siren", "soft"]
+        return ["enabled": alertSwitch.state == .on,
+                "below": max(0, Double(alertBelow.stringValue) ?? 20),
+                "above": max(0, Double(alertAbove.stringValue) ?? 30),
+                "sound": sounds[min(max(soundPicker.indexOfSelectedItem, 0), sounds.count - 1)]]
+    }
+
+    private func saveNativeSettings() {
+        for (key, control) in sectionControls { defaults.set(control.state == .on, forKey: "section.\(key)") }
+        for (key, control) in marketControls { defaults.set(control.state == .on, forKey: "market.\(key)") }
+        defaults.set(alertSwitch.state == .on, forKey: "alert.enabled")
+        defaults.set(max(0, Double(alertBelow.stringValue) ?? 20), forKey: "alert.below")
+        defaults.set(max(0, Double(alertAbove.stringValue) ?? 30), forKey: "alert.above")
+        let sounds = ["chime", "pulse", "siren", "soft"]
+        defaults.set(sounds[min(max(soundPicker.indexOfSelectedItem, 0), sounds.count - 1)], forKey: "alert.sound")
+    }
+
+    @objc private func settingChanged(_ sender: NSButton) {
+        defaults.set(true, forKey: "native.workloads.saved")
+        saveNativeSettings()
+        guard backend?.isRunning == true else { return }
+        postJSON(path: "/api/workloads", body: workloadPayload(), retries: 2) { _, _, _ in }
+    }
+
+    @objc private func alertSettingsChanged(_ sender: Any?) {
+        defaults.set(true, forKey: "native.alerts.saved")
+        saveNativeSettings()
+        if alertSwitch.state == .off { stopAlertSound() }
+        guard backend?.isRunning == true else { return }
+        postJSON(path: "/api/midpoint-alerts", body: alertPayload(), retries: 2) { _, _, _ in }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { alertSettingsChanged(nil) }
+
+    private func applyWorkloads(_ value: [String: Any]?) {
+        guard let value = value else { return }
+        let sections = value["sections"] as? [String: Bool] ?? [:]
+        let instruments = value["instruments"] as? [String: Bool] ?? [:]
+        for (key, control) in sectionControls { control.state = (sections[key] ?? false) ? .on : .off }
+        for (key, control) in marketControls { control.state = (instruments[key] ?? false) ? .on : .off }
+        saveNativeSettings()
+    }
+
+    private func applyAlerts(_ value: [String: Any]?) {
+        guard let value = value else { return }
+        alertSwitch.state = (value["enabled"] as? Bool ?? true) ? .on : .off
+        alertBelow.stringValue = String(value["below"] as? Double ?? 20)
+        alertAbove.stringValue = String(value["above"] as? Double ?? 30)
+        let sound = value["sound"] as? String ?? "chime"
+        soundPicker.selectItem(at: ["chime", "pulse", "siren", "soft"].firstIndex(of: sound) ?? 0)
+        saveNativeSettings()
     }
 
     private func postJSON(path: String, body: [String: Any], retries: Int,
@@ -160,7 +376,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
         URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             let successful = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
             if !successful && retries > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     self?.postJSON(path: path, body: body, retries: retries - 1, completion: completion)
                 }
             } else {
@@ -169,21 +385,22 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
         }.resume()
     }
 
-    private func waitForBackendExit(attempt: Int, completion: @escaping () -> Void) {
-        guard let process = backend, process.isRunning else {
-            backend = nil
-            completion()
-            return
-        }
-        guard attempt < 40 else {
-            process.terminate()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { completion() }
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.waitForBackendExit(attempt: attempt + 1, completion: completion)
-        }
+    private func getJSON(path: String, completion: @escaping ([String: Any]?) -> Void) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { completion(nil); return }
+        URLSession.shared.dataTask(with: url) { data, response, _ in
+            let value = (response as? HTTPURLResponse)?.statusCode == 200
+                ? (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any] : nil
+            completion(value)
+        }.resume()
     }
+
+    private func waitForBackendExit(attempt: Int, completion: @escaping () -> Void) {
+        guard let process = backend, process.isRunning else { backend = nil; completion(); return }
+        guard attempt < 40 else { process.terminate(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { completion() }; return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.waitForBackendExit(attempt: attempt + 1, completion: completion) }
+    }
+
+    @objc private func openDashboardButton(_ sender: NSButton) { openDashboardInChrome() }
 
     private func openDashboardInChrome() {
         let dashboardURL = URL(string: "http://localhost:\(port)/")!
@@ -191,13 +408,9 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
             statusLabel.stringValue = "Scraping is ON · Google Chrome is not installed"
             return
         }
-        let configuration = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open([dashboardURL], withApplicationAt: chromeURL, configuration: configuration) { [weak self] _, error in
+        NSWorkspace.shared.open([dashboardURL], withApplicationAt: chromeURL, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.statusLabel.stringValue = error == nil
-                    ? "Scraping is ON · dashboard opened in Chrome"
-                    : "Scraping is ON · could not open Chrome"
+                self?.statusLabel.stringValue = error == nil ? "Scraping is ON · dashboard open in Chrome" : "Scraping is ON · could not open Chrome"
             }
         }
     }
@@ -208,14 +421,74 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
         URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
             guard let self = self, error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
                   let data = data,
-                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let enabled = result["enabled"] as? Bool else { return }
+                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             DispatchQueue.main.async {
-                guard !self.sendingToggle else { return }
+                let enabled = result["enabled"] as? Bool ?? false
                 self.scrapingSwitch?.state = enabled ? .on : .off
-                self.statusLabel?.stringValue = enabled ? "Scraping is ON · backend is live" : "Scraping is OFF · backend is ready"
+                self.isScanning = result["scanning"] as? Bool ?? false
+                self.refreshSeconds = max(1, result["refresh_seconds"] as? Double ?? 2)
+                self.lastUpdate = self.parseDate(result["last_update"] as? String)
+                if let workloads = result["workloads"] as? [String: Any] {
+                    let sections = workloads["sections"] as? [String: Bool] ?? [:]
+                    let instruments = workloads["instruments"] as? [String: Bool] ?? [:]
+                    self.hasActiveFeed = (sections["terminal"] == true || sections["pnl"] == true) && instruments.values.contains(true)
+                }
+                if let entry = result["midpoint_entry"] as? [String: Any], entry["active"] as? Bool == true,
+                   self.alertSwitch.state == .on {
+                    let key = entry["key"] as? String ?? "active"
+                    let market = entry["market"] as? String ?? "market"
+                    self.alertStatusLabel.stringValue = "Midpoint entry zone reached · \(market)"
+                    self.alertStatusLabel.textColor = .systemYellow
+                    if key != self.activeAlertKey { self.activeAlertKey = key; self.startAlertSound() }
+                } else {
+                    self.activeAlertKey = ""
+                    self.alertStatusLabel.stringValue = self.alertSwitch.state == .on ? "Midpoint alert: watching live prices" : "Midpoint alerts are off"
+                    self.alertStatusLabel.textColor = .secondaryLabelColor
+                    self.stopAlertSound()
+                }
+                if enabled {
+                    self.statusLabel.stringValue = self.isScanning ? "Scraping is ON · updating prices now" : "Scraping is ON · backend is live"
+                } else {
+                    self.statusLabel.stringValue = "Scraping is OFF · backend is ready"
+                    self.stopAlertSound()
+                }
+                self.updateCountdown()
             }
         }.resume()
+    }
+
+    private func parseDate(_ value: String?) -> Date? {
+        guard let value = value else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    }
+
+    private func updateCountdown() {
+        guard scrapingSwitch?.state == .on else { countdownLabel?.stringValue = "Price updates are paused"; return }
+        guard hasActiveFeed else { countdownLabel?.stringValue = "Turn on a section and market to fetch prices"; return }
+        if isScanning { countdownLabel?.stringValue = "Updating prices now…"; return }
+        guard let lastUpdate = lastUpdate else { countdownLabel?.stringValue = "Waiting for the first price update…"; return }
+        let remaining = max(0, Int(ceil(refreshSeconds - Date().timeIntervalSince(lastUpdate))))
+        countdownLabel?.stringValue = remaining == 0 ? "Updating prices now…" : "Updating prices in \(remaining) sec"
+    }
+
+    private func startAlertSound() {
+        guard alertSwitch.state == .on else { return }
+        stopAlertSound()
+        playSelectedSound()
+        alertSoundTimer = Timer.scheduledTimer(withTimeInterval: 1.25, repeats: true) { [weak self] _ in self?.playSelectedSound() }
+    }
+
+    private func stopAlertSound() {
+        alertSoundTimer?.invalidate()
+        alertSoundTimer = nil
+    }
+
+    private func playSelectedSound() {
+        let names = ["Glass", "Tink", "Sosumi", "Pop"]
+        let index = min(max(soundPicker.indexOfSelectedItem, 0), names.count - 1)
+        NSSound(named: NSSound.Name(names[index]))?.play()
     }
 
     private func showError(_ message: String) {
@@ -229,6 +502,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         stateTimer?.invalidate()
+        countdownTimer?.invalidate()
+        stopAlertSound()
         if let process = backend, process.isRunning { process.terminate() }
         return .terminateNow
     }

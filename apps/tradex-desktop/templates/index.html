@@ -66,22 +66,10 @@
     </div>
   </header>
 
-  <section class="workload-controls" aria-label="Choose active TradeX sections and instruments">
-    <div class="workload-group">
-      <strong>Sections</strong>
-      <label><input type="checkbox" data-workload-section="terminal"><span>Terminal &amp; Pairs</span></label>
-      <label><input type="checkbox" data-workload-section="pnl"><span>Position PnL</span></label>
-      <label><input type="checkbox" data-workload-section="technical"><span>Technical Analysis</span></label>
-      <label><input type="checkbox" data-workload-section="gold_liquidity"><span>Gold Liquidity</span></label>
-    </div>
-    <div class="workload-group workload-instruments">
-      <strong>Markets</strong>
-      <label><input type="checkbox" data-workload-instrument="NIFTY"><span>NIFTY</span></label>
-      <label><input type="checkbox" data-workload-instrument="SENSEX"><span>SENSEX</span></label>
-      <label><input type="checkbox" data-workload-instrument="GOLDM"><span>Gold Mini</span></label>
-      <label><input type="checkbox" data-workload-instrument="SILVERM"><span>Silver Mini</span></label>
-      <span id="workloadSaveStatus" class="workload-save-status" aria-live="polite"></span>
-    </div>
+  <section id="midpointLiveBanner" class="midpoint-live-banner" role="alert" aria-live="assertive" hidden>
+    <div class="midpoint-live-banner-icon" aria-hidden="true">🔔</div>
+    <div class="midpoint-live-banner-copy"><strong>Midpoint entry zone reached</strong><span id="midpointLiveBannerText">Waiting for live price…</span></div>
+    <span id="midpointLiveBannerState" class="midpoint-live-banner-state">LIVE</span>
   </section>
 
   <!-- Primary Tabbed Navigation -->
@@ -241,7 +229,7 @@
         </div>
 
         <!-- Right Column: Live Options Chain Matrix -->
-        <div class="card">
+        <div class="card" id="liveOptionsChainCard">
           <div class="card-header">
             <div>
               <div class="card-title">
@@ -814,23 +802,6 @@
 
       <hr class="settings-divider">
 
-      <section class="midpoint-alert-settings" aria-label="Midpoint entry alert settings">
-        <div class="card-title">🔔 Midpoint Entry Alert</div>
-        <p class="form-hint">Alerts when the live price enters a range around the midpoint of adjacent strikes. Defaults are ₹20 below and ₹30 above.</p>
-        <div class="midpoint-alert-head">
-          <div><strong>Live entry zone</strong><span id="midpointEntrySummary">Waiting for adjacent live strikes…</span></div>
-          <label class="midpoint-alert-toggle"><input id="entryAlertsEnabled" type="checkbox" checked onchange="setEntryAlertsEnabled(this.checked)"> Alerts on</label>
-        </div>
-        <div class="midpoint-alert-controls">
-          <label>Range below midpoint (₹)<input id="entryAlertBelow" type="number" min="0" step="any" value="20" oninput="saveEntryAlertBand()"></label>
-          <label>Range above midpoint (₹)<input id="entryAlertAbove" type="number" min="0" step="any" value="30" oninput="saveEntryAlertBand()"></label>
-          <button id="entryAlertSoundButton" class="btn btn-outline btn-sm" type="button" onclick="enableEntryAlertSound()">Enable sound &amp; notifications</button>
-        </div>
-        <div id="midpointAlertStatus" class="midpoint-alert-status">Alerts only fire when the live price enters the displayed zone.</div>
-      </section>
-
-      <hr class="settings-divider">
-
       <div class="form-group" style="margin: 8px 0;">
         <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
           <input type="checkbox" id="sheetsEnabled">
@@ -899,7 +870,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.28"></script>
+  <script src="/static/js/app.js?v=2.31"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>
