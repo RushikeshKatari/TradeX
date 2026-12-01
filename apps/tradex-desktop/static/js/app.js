@@ -2186,13 +2186,15 @@ function paperAvailableBalance() {
   return paperAccountBalance + realizedPnlTotal() - openCapitalTotal();
 }
 
-let portfolioChartRange = '1D';
+let portfolioChartRange = ['1H', '1D', '1W', '1M', 'ALL'].includes(localStorage.getItem('tradex.portfolioPnlRange'))
+  ? localStorage.getItem('tradex.portfolioPnlRange') : '1D';
 let lastPortfolioUnrealized = 0;
 let portfolioPnlHistory = JSON.parse(localStorage.getItem('tradex.portfolioPnlHistory') || '[]')
   .filter(point => Number.isFinite(Number(point.t)) && Number.isFinite(Number(point.v)));
 
 function setPortfolioChartRange(range) {
   portfolioChartRange = range;
+  localStorage.setItem('tradex.portfolioPnlRange', range);
   document.querySelectorAll('[data-portfolio-range]').forEach(button => {
     button.classList.toggle('active', button.dataset.portfolioRange === range);
   });
@@ -2202,13 +2204,24 @@ function setPortfolioChartRange(range) {
 function renderPortfolioChart(unrealizedPnl, sample = true) {
   const host = document.getElementById('portfolioPnlChart');
   if (!host) return;
+  document.querySelectorAll('[data-portfolio-range]').forEach(button => {
+    button.classList.toggle('active', button.dataset.portfolioRange === portfolioChartRange);
+  });
   lastPortfolioUnrealized = Number(unrealizedPnl) || 0;
   const currentPnl = realizedPnlTotal() + lastPortfolioUnrealized;
   const now = Date.now();
   const previous = portfolioPnlHistory[portfolioPnlHistory.length - 1];
-  if (sample && (!previous || now - Number(previous.t) >= 15000 || Math.abs(Number(previous.v) - currentPnl) >= 0.01)) {
+  if (sample && !previous) {
     portfolioPnlHistory.push({ t: now, v: currentPnl });
-    if (portfolioPnlHistory.length > 12000) portfolioPnlHistory = portfolioPnlHistory.slice(-12000);
+    localStorage.setItem('tradex.portfolioPnlHistory', JSON.stringify(portfolioPnlHistory));
+  } else if (sample && previous) {
+    if (now - Number(previous.t) >= 60000) {
+      portfolioPnlHistory.push({ t: now, v: currentPnl });
+    } else if (Math.abs(Number(previous.v) - currentPnl) >= 0.01) {
+      // Keep one point per minute while retaining the freshest P&L within it.
+      previous.v = currentPnl;
+    }
+    if (portfolioPnlHistory.length > 60000) portfolioPnlHistory = portfolioPnlHistory.slice(-60000);
     localStorage.setItem('tradex.portfolioPnlHistory', JSON.stringify(portfolioPnlHistory));
   }
   const valueLabel = document.getElementById('portfolioChartValue');
