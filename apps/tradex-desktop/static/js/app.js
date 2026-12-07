@@ -443,17 +443,32 @@ async function savePairAlertSettings() {
   const alertKey = activePairAlertKey;
   const previous = configs[alertKey] || {};
   const context = activePairAlertContext;
+  const existingPairPosition = context && pnlPositions.some(position => {
+    if (String(position.index).toUpperCase() !== String(context.index).toUpperCase() || String(position.expiry || '') !== String(context.expiry || '')) return false;
+    const legs = position.legs || [];
+    return legs.some(leg => Number(leg.strike) === Number(context.ce) && String(leg.type).toUpperCase() === 'CE')
+      && legs.some(leg => Number(leg.strike) === Number(context.pe) && String(leg.type).toUpperCase() === 'PE');
+  });
   configs[alertKey] = {
     ...previous,
     autoEnter,
+    callLots: Number(context?.callLots) || Number(previous.callLots) || 1,
+    putLots: Number(context?.putLots) || Number(previous.putLots) || 1,
+    lotSize: Number(context?.lotSize) || Number(previous.lotSize) || 1,
     autoEntryDiscount,
     targetProfit,
     stopLoss,
     alarmEnabled,
     discountThreshold,
     alarmFired: false,
-    autoEntryFired: autoEnter ? previous.autoEntryFired === true : false
+    autoEntryFired: autoEnter ? !!existingPairPosition : false
   };
+  if (context) {
+    try {
+      localStorage.setItem(pairLotStorageKey(context.index, context.expiry, context.ce, context.pe),
+        JSON.stringify({ call: Number(context.callLots) || 1, put: Number(context.putLots) || 1 }));
+    } catch (_) {}
+  }
   savePairAlertConfigs();
   closePairAlertSettings();
   if (alarmEnabled && !entryAlertSoundReady) {
@@ -468,6 +483,37 @@ async function savePairAlertSettings() {
   }
   renderPairs();
   showToast(autoEnter ? 'Pair alerts saved. Auto-entry is armed for the configured discount.' : 'Pair alerts saved.', 'success');
+}
+
+function evaluateConfiguredPairAlerts(state) {
+  if (!state?.enabled || state.is_cached === true || tradeXWorkloads.sections.terminal !== true) return;
+  const rows = Array.isArray(state.rows) ? state.rows : [];
+  const configs = getPairAlertConfigs();
+  for (const [alertKey, settings] of Object.entries(configs)) {
+    if (!settings?.autoEnter && !settings?.alarmEnabled) continue;
+    const [indexValue, expiry, ceValue, peValue] = alertKey.split('|');
+    const index = String(indexValue || '').toUpperCase();
+    const ce = Number(ceValue);
+    const pe = Number(peValue);
+    if (!index || !(ce > 0 && pe > 0)) continue;
+    const callRow = rows.find(row => String(row.index).toUpperCase() === index && Number(row.strike) === ce && String(row.expiry || '') === expiry);
+    const putRow = rows.find(row => String(row.index).toUpperCase() === index && Number(row.strike) === pe && String(row.expiry || '') === expiry);
+    const cp = Number(callRow?.call);
+    const pp = Number(putRow?.put);
+    if (!(cp > 0 && pp > 0)) continue;
+
+    const indexConfig = (cfg.indices || []).find(item => String(item.name).toUpperCase() === index);
+    const lotSize = Number(settings.lotSize || state.market_lot_sizes?.[index] || indexConfig?.lot_size) || (index === 'SENSEX' ? 20 : 65);
+    const lotSelection = getPairLotSelection(index, expiry, ce, pe, settings.callLots || 1, settings.putLots || 1);
+    const callLots = lotSelection.call;
+    const putLots = lotSelection.put;
+    const currentRequired = (callLots * cp + putLots * pp) * lotSize;
+    const historyKey = `${index}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lotSize}`;
+    const requirement = observePairRequirement(historyKey, currentRequired);
+    const discount = requirement.max - currentRequired;
+    evaluatePairAlerts(alertKey, discount, `${index} ${ce} CE / ${pe} PE`,
+      { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize }, true);
+  }
 }
 
 function evaluatePairAlerts(alertKey, discount, label, context, live) {
@@ -514,7 +560,7 @@ function getPairLotSelection(index, expiry, callStrike, putStrike, recommendedCa
   }
 }
 
-function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots, recommendedPutLots) {
+function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots, recommendedPutLots, encodedAlertKey = '', lotSize = 0) {
   const key = decodeURIComponent(encodedKey || '');
   if (!key || !['call', 'put'].includes(side)) return;
   try {
@@ -524,6 +570,16 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
     };
     current[side] = Math.max(1, Math.min(999, Math.floor(Number(current[side]) || 1) + Number(delta)));
     localStorage.setItem(key, JSON.stringify(current));
+    const alertKey = decodeURIComponent(encodedAlertKey || '');
+    const alertSettings = getPairAlertConfigs()[alertKey];
+    if (alertSettings) {
+      alertSettings.callLots = current.call;
+      alertSettings.putLots = current.put;
+      alertSettings.lotSize = Number(lotSize) || alertSettings.lotSize || 1;
+      alertSettings.autoEntryFired = false;
+      alertSettings.alarmFired = false;
+      savePairAlertConfigs();
+    }
     renderPairs();
   } catch (error) {
     showToast(`Could not update pair lots: ${error.message}`, 'error');
@@ -1228,15 +1284,15 @@ function renderPairs() {
           ${distHtml}
           <div class="pair-lot-ratio" onclick="event.stopPropagation()">
             <div class="pair-lot-stepper">
-              <button type="button" aria-label="Decrease CE lots" title="Decrease CE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','call',-1,${best.cl},${best.pl})">−</button>
+              <button type="button" aria-label="Decrease CE lots" title="Decrease CE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','call',-1,${best.cl},${best.pl},'${encodedAlertKey}',${lot})">−</button>
               <strong>${callLots}</strong>
-              <button type="button" aria-label="Increase CE lots" title="Increase CE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','call',1,${best.cl},${best.pl})">+</button>
+              <button type="button" aria-label="Increase CE lots" title="Increase CE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','call',1,${best.cl},${best.pl},'${encodedAlertKey}',${lot})">+</button>
             </div>
             <span class="pair-lot-ratio-colon">:</span>
             <div class="pair-lot-stepper">
-              <button type="button" aria-label="Decrease PE lots" title="Decrease PE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','put',-1,${best.cl},${best.pl})">−</button>
+              <button type="button" aria-label="Decrease PE lots" title="Decrease PE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','put',-1,${best.cl},${best.pl},'${encodedAlertKey}',${lot})">−</button>
               <strong>${putLots}</strong>
-              <button type="button" aria-label="Increase PE lots" title="Increase PE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','put',1,${best.cl},${best.pl})">+</button>
+              <button type="button" aria-label="Increase PE lots" title="Increase PE lots" onclick="adjustRecommendedPairLots('${encodedLotsKey}','put',1,${best.cl},${best.pl},'${encodedAlertKey}',${lot})">+</button>
             </div>
           </div>
           <div class="pair-lot-ratio-caption">CE lots : PE lots</div>
@@ -3775,6 +3831,7 @@ async function poll() {
     applyMidpointAlertSettings(s.midpoint_alerts);
     if (s.workloads && JSON.stringify(s.workloads) !== JSON.stringify(tradeXWorkloads)) applyWorkloads(s.workloads);
     evaluateMidpointAlertFromState(s);
+    evaluateConfiguredPairAlerts(s);
 
     // Update Scraping Button & Indicator
     const scraperStateChanged = scrapingOn !== !!s.enabled;
