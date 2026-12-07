@@ -832,6 +832,7 @@
           <div class="form-group"><label for="pairAutoStop">Stop loss (₹ P&amp;L)</label><input id="pairAutoStop" class="form-control" type="number" min="0" step="any" placeholder="Optional"></div>
           <div class="form-group"><label for="pairAutoEntryDiscount">Auto-enter when discount reaches (₹)</label><input id="pairAutoEntryDiscount" class="form-control" type="number" min="0" step="any" placeholder="Enter discount amount"></div>
           <div class="form-hint">When the selected-lot discount reaches this amount on a live quote, TradeX adds one paper position. Target and stop loss are attached to that position.</div>
+          <div id="pairAutoEntryStatus" class="form-hint pair-auto-entry-status" role="status"></div>
         </div>
       </section>
       <section class="pair-alert-section">
@@ -866,7 +867,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.37"></script>
+  <script src="/static/js/app.js?v=2.38"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

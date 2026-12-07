@@ -403,6 +403,9 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
   document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? '';
   document.getElementById('pairAutoTarget').value = settings.targetProfit ?? '';
   document.getElementById('pairAutoStop').value = settings.stopLoss ?? '';
+  document.getElementById('pairAutoEntryStatus').textContent = settings.autoEntryBlocked
+    ? `Discount reached. Needs ₹${formatMoney(settings.autoEntryRequired)}; available ₹${formatMoney(settings.autoEntryAvailable)}; budget ₹${formatMoney(settings.autoEntryBudget)}. Auto-entry will retry when funds are sufficient.`
+    : '';
   document.getElementById('pairDiscountAlarmEnabled').checked = settings.alarmEnabled === true;
   document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? '';
   document.getElementById('pairAlertError').textContent = '';
@@ -443,12 +446,6 @@ async function savePairAlertSettings() {
   const alertKey = activePairAlertKey;
   const previous = configs[alertKey] || {};
   const context = activePairAlertContext;
-  const existingPairPosition = context && pnlPositions.some(position => {
-    if (String(position.index).toUpperCase() !== String(context.index).toUpperCase() || String(position.expiry || '') !== String(context.expiry || '')) return false;
-    const legs = position.legs || [];
-    return legs.some(leg => Number(leg.strike) === Number(context.ce) && String(leg.type).toUpperCase() === 'CE')
-      && legs.some(leg => Number(leg.strike) === Number(context.pe) && String(leg.type).toUpperCase() === 'PE');
-  });
   configs[alertKey] = {
     ...previous,
     autoEnter,
@@ -461,7 +458,13 @@ async function savePairAlertSettings() {
     alarmEnabled,
     discountThreshold,
     alarmFired: false,
-    autoEntryFired: autoEnter ? !!existingPairPosition : false
+    autoEntryFired: false,
+    autoEntryFiredAt: 0,
+    autoEntryBlocked: false,
+    autoEntryRequired: 0,
+    autoEntryAvailable: 0,
+    autoEntryBudget: 0,
+    autoEntryBlockNotified: false
   };
   if (context) {
     try {
@@ -520,15 +523,56 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
 
+  // Older builds marked autoEntryFired before checking whether the paper balance
+  // could fund the order. Re-arm those stale flags once so the live trigger can retry.
+  if (settings.autoEnter && settings.autoEntryFired && !Number(settings.autoEntryFiredAt)) {
+    settings.autoEntryFired = false;
+    settings.autoEntryBlocked = false;
+    savePairAlertConfigs();
+  }
+
   if (live && settings.autoEnter && !settings.autoEntryFired
       && Number(settings.autoEntryDiscount) > 0 && discount >= Number(settings.autoEntryDiscount)) {
-    settings.autoEntryFired = true;
-    savePairAlertConfigs();
-    const safeExit = Number(settings.targetProfit) > 0 || Number(settings.stopLoss) > 0
-      ? { target_min: 0, target_max: Number(settings.targetProfit) || 0, stop_loss: Number(settings.stopLoss) || 0 }
-      : null;
-    setTimeout(() => addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
-      context.cp, context.pp, context.callLots, context.putLots, context.lotSize, safeExit), 0);
+    const requiredCapital = (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize);
+    const availableCapital = Math.max(0, paperAvailableBalance());
+    const selectedBudget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), availableCapital);
+    if (requiredCapital > availableCapital + 0.005 || requiredCapital > selectedBudget + 0.005) {
+      settings.autoEntryBlocked = true;
+      settings.autoEntryRequired = requiredCapital;
+      settings.autoEntryAvailable = availableCapital;
+      settings.autoEntryBudget = selectedBudget;
+      if (!settings.autoEntryBlockNotified) {
+        const reason = requiredCapital > availableCapital + 0.005
+          ? `available balance is ₹${formatMoney(availableCapital)}`
+          : `recommendation budget is ₹${formatMoney(selectedBudget)}`;
+        showToast(`${label}: discount reached, but the ₹${formatMoney(requiredCapital)} entry exceeds the ${reason}. Auto-entry will retry when it fits.`, 'warning');
+        settings.autoEntryBlockNotified = true;
+      }
+      savePairAlertConfigs();
+    } else {
+      settings.autoEntryFired = true;
+      settings.autoEntryFiredAt = Date.now();
+      settings.autoEntryBlocked = false;
+      settings.autoEntryBlockNotified = false;
+      settings.autoEntryRequired = requiredCapital;
+      settings.autoEntryAvailable = availableCapital;
+      settings.autoEntryBudget = selectedBudget;
+      savePairAlertConfigs();
+      const safeExit = Number(settings.targetProfit) > 0 || Number(settings.stopLoss) > 0
+        ? { target_min: 0, target_max: Number(settings.targetProfit) || 0, stop_loss: Number(settings.stopLoss) || 0 }
+        : null;
+      setTimeout(() => {
+        const entered = addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
+          context.cp, context.pp, context.callLots, context.putLots, context.lotSize, safeExit);
+        if (!entered) {
+          settings.autoEntryFired = false;
+          settings.autoEntryFiredAt = 0;
+          settings.autoEntryBlocked = true;
+          settings.autoEntryBlockNotified = true;
+          savePairAlertConfigs();
+        }
+      }, 0);
+    }
   }
 
   if (!settings.alarmEnabled || !(Number(settings.discountThreshold) > 0)) return;
@@ -577,6 +621,9 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
       alertSettings.putLots = current.put;
       alertSettings.lotSize = Number(lotSize) || alertSettings.lotSize || 1;
       alertSettings.autoEntryFired = false;
+      alertSettings.autoEntryFiredAt = 0;
+      alertSettings.autoEntryBlocked = false;
+      alertSettings.autoEntryBlockNotified = false;
       alertSettings.alarmFired = false;
       savePairAlertConfigs();
     }
@@ -1331,7 +1378,7 @@ function renderPairs() {
           </button>
           <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.autoEnter || pairAlert.alarmEnabled ? 'is-active' : ''}"
             onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
-            title="Configure automatic paper entry and discount alarm">🔔 Pair alerts</button>
+            title="${pairAlert.autoEntryBlocked ? `Auto-entry waiting: needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available ₹${formatMoney(pairAlert.autoEntryAvailable)}; budget ₹${formatMoney(pairAlert.autoEntryBudget)}` : 'Configure automatic paper entry and discount alarm'}">${pairAlert.autoEntryBlocked ? '⏳ Waiting funds' : '🔔 Pair alerts'}</button>
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
