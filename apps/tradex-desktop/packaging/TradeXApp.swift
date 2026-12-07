@@ -17,6 +17,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var alertBelow: NSTextField!
     private var alertAbove: NSTextField!
     private var soundPicker: NSPopUpButton!
+    private var autoTradeCooldownPicker: NSPopUpButton!
+    private var pairHistoryWindowPicker: NSPopUpButton!
     private var lastUpdate: Date?
     private var refreshSeconds: Double = 2
     private var isScanning = false
@@ -75,40 +77,58 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 735),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 835),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "TradeX"
         window.center()
-        window.minSize = NSSize(width: 580, height: 735)
-        window.maxSize = NSSize(width: 580, height: 735)
+        window.minSize = NSSize(width: 580, height: 835)
+        window.maxSize = NSSize(width: 580, height: 835)
 
-        addLabel("TradeX", x: 26, y: 690, width: 300, size: 23, weight: .bold)
-        addLabel("Backend scraping", x: 28, y: 652, width: 235, size: 14, weight: .semibold)
-        scrapingSwitch = NSSwitch(frame: NSRect(x: 500, y: 646, width: 50, height: 32))
+        addLabel("TradeX", x: 26, y: 790, width: 300, size: 23, weight: .bold)
+        addLabel("Backend scraping", x: 28, y: 752, width: 235, size: 14, weight: .semibold)
+        scrapingSwitch = NSSwitch(frame: NSRect(x: 500, y: 746, width: 50, height: 32))
         scrapingSwitch.target = self
         scrapingSwitch.action = #selector(toggleScraping(_:))
         window.contentView?.addSubview(scrapingSwitch)
-        statusLabel = addLabel("Scraping is OFF", x: 28, y: 620, width: 510, size: 12)
+        statusLabel = addLabel("Scraping is OFF", x: 28, y: 720, width: 510, size: 12)
         statusLabel.textColor = .secondaryLabelColor
-        countdownLabel = addLabel("Price updates are paused", x: 28, y: 596, width: 510, size: 12, weight: .medium)
+        countdownLabel = addLabel("Price updates are paused", x: 28, y: 696, width: 510, size: 12, weight: .medium)
         countdownLabel.textColor = .systemTeal
 
-        addSeparator(y: 580)
-        addLabel("SECTIONS", x: 28, y: 550, width: 220, size: 11, weight: .bold)
-        addCheckbox("Terminal & Pairs", key: "terminal", tag: 100, x: 28, y: 520, section: true)
-        addCheckbox("Position PnL", key: "pnl", tag: 101, x: 300, y: 520, section: true)
-        addCheckbox("Technical Analysis", key: "technical", tag: 102, x: 28, y: 490, section: true)
-        addCheckbox("Gold Liquidity", key: "gold_liquidity", tag: 103, x: 300, y: 490, section: true)
+        addSeparator(y: 680)
+        addLabel("SECTIONS", x: 28, y: 650, width: 220, size: 11, weight: .bold)
+        addCheckbox("Terminal & Pairs", key: "terminal", tag: 100, x: 28, y: 620, section: true)
+        addCheckbox("Position PnL", key: "pnl", tag: 101, x: 300, y: 620, section: true)
+        addCheckbox("Technical Analysis", key: "technical", tag: 102, x: 28, y: 590, section: true)
+        addCheckbox("Gold Liquidity", key: "gold_liquidity", tag: 103, x: 300, y: 590, section: true)
 
-        addSeparator(y: 468)
-        addLabel("MARKETS", x: 28, y: 438, width: 220, size: 11, weight: .bold)
-        addCheckbox("NIFTY", key: "NIFTY", tag: 200, x: 28, y: 408, section: false)
-        addCheckbox("SENSEX", key: "SENSEX", tag: 201, x: 300, y: 408, section: false)
-        addCheckbox("Gold Mini", key: "GOLDM", tag: 202, x: 28, y: 378, section: false)
-        addCheckbox("Silver Mini", key: "SILVERM", tag: 203, x: 300, y: 378, section: false)
+        addSeparator(y: 568)
+        addLabel("MARKETS", x: 28, y: 538, width: 220, size: 11, weight: .bold)
+        addCheckbox("NIFTY", key: "NIFTY", tag: 200, x: 28, y: 508, section: false)
+        addCheckbox("SENSEX", key: "SENSEX", tag: 201, x: 300, y: 508, section: false)
+        addCheckbox("Gold Mini", key: "GOLDM", tag: 202, x: 28, y: 478, section: false)
+        addCheckbox("Silver Mini", key: "SILVERM", tag: 203, x: 300, y: 478, section: false)
 
-        addSeparator(y: 356)
+        addSeparator(y: 456)
+        addLabel("AUTO-TRADE & REQUIREMENT HISTORY", x: 28, y: 426, width: 420, size: 11, weight: .bold)
+        addLabel("Auto-trade cooldown", x: 28, y: 397, width: 220, size: 11)
+        autoTradeCooldownPicker = NSPopUpButton(frame: NSRect(x: 28, y: 365, width: 235, height: 26), pullsDown: false)
+        autoTradeCooldownPicker.addItems(withTitles: ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
+        for (index, seconds) in [300, 600, 900, 1800, 3600, 7200, 14400].enumerated() { autoTradeCooldownPicker.item(at: index)?.tag = seconds }
+        autoTradeCooldownPicker.target = self
+        autoTradeCooldownPicker.action = #selector(tradingSettingsChanged(_:))
+        window.contentView?.addSubview(autoTradeCooldownPicker)
+
+        addLabel("Requirement / discount lookback", x: 300, y: 397, width: 240, size: 11)
+        pairHistoryWindowPicker = NSPopUpButton(frame: NSRect(x: 300, y: 365, width: 235, height: 26), pullsDown: false)
+        pairHistoryWindowPicker.addItems(withTitles: ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
+        for (index, seconds) in [300, 600, 900, 1800, 3600, 7200, 14400].enumerated() { pairHistoryWindowPicker.item(at: index)?.tag = seconds }
+        pairHistoryWindowPicker.target = self
+        pairHistoryWindowPicker.action = #selector(tradingSettingsChanged(_:))
+        window.contentView?.addSubview(pairHistoryWindowPicker)
+
+        addSeparator(y: 347)
         addLabel("MIDPOINT ENTRY ALERT", x: 28, y: 326, width: 290, size: 11, weight: .bold)
         alertSwitch = NSSwitch(frame: NSRect(x: 500, y: 319, width: 50, height: 32))
         alertSwitch.target = self
@@ -137,7 +157,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         soundPicker.target = self
         soundPicker.action = #selector(alertSettingsChanged(_:))
         window.contentView?.addSubview(soundPicker)
-        addLabel("Alerts and market controls are saved with this app.", x: 28, y: 151, width: 500, size: 10).textColor = .secondaryLabelColor
+        addLabel("Market, trade and alert settings are saved with this app.", x: 28, y: 151, width: 500, size: 10).textColor = .secondaryLabelColor
         alertStatusLabel = addLabel("Midpoint alert: idle", x: 28, y: 125, width: 500, size: 11, weight: .medium)
         alertStatusLabel.textColor = .secondaryLabelColor
 
@@ -154,6 +174,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         alertBelow.stringValue = "20"
         alertAbove.stringValue = "30"
         soundPicker.selectItem(at: 0)
+        autoTradeCooldownPicker.selectItem(withTag: defaults.object(forKey: "autoTrade.cooldownSeconds") as? Int ?? 900)
+        pairHistoryWindowPicker.selectItem(withTag: defaults.object(forKey: "pairHistory.windowSeconds") as? Int ?? 900)
         if defaults.bool(forKey: "native.workloads.saved") {
             for (key, control) in sectionControls { control.state = defaults.bool(forKey: "section.\(key)") ? .on : .off }
             for (key, control) in marketControls { control.state = defaults.bool(forKey: "market.\(key)") ? .on : .off }
@@ -277,17 +299,25 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func synchronizeSettingsAndOpenDashboard() {
+        let syncTradeSettings: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            DispatchQueue.main.async {
+                self.postJSON(path: "/api/trading-settings", body: self.tradingSettingsPayload(), retries: 20) { _, _, _ in
+                    DispatchQueue.main.async { self.openDashboardInChrome() }
+                }
+            }
+        }
         let syncAlerts: () -> Void = { [weak self] in
             guard let self = self else { return }
             if self.defaults.bool(forKey: "native.alerts.saved") {
                 self.postJSON(path: "/api/midpoint-alerts", body: self.alertPayload(), retries: 20) { _, _, _ in
-                    DispatchQueue.main.async { self.openDashboardInChrome() }
+                    syncTradeSettings()
                 }
             } else {
                 self.getJSON(path: "/api/midpoint-alerts") { alerts in
                     DispatchQueue.main.async {
                         self.applyAlerts(alerts)
-                        self.openDashboardInChrome()
+                        syncTradeSettings()
                     }
                 }
             }
@@ -321,6 +351,11 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 "sound": sounds[min(max(soundPicker.indexOfSelectedItem, 0), sounds.count - 1)]]
     }
 
+    private func tradingSettingsPayload() -> [String: Any] {
+        return ["auto_trade_cooldown_seconds": autoTradeCooldownPicker.selectedTag(),
+                "pair_history_window_seconds": pairHistoryWindowPicker.selectedTag()]
+    }
+
     private func saveNativeSettings() {
         for (key, control) in sectionControls { defaults.set(control.state == .on, forKey: "section.\(key)") }
         for (key, control) in marketControls { defaults.set(control.state == .on, forKey: "market.\(key)") }
@@ -329,6 +364,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         defaults.set(max(0, Double(alertAbove.stringValue) ?? 30), forKey: "alert.above")
         let sounds = ["chime", "pulse", "siren", "soft"]
         defaults.set(sounds[min(max(soundPicker.indexOfSelectedItem, 0), sounds.count - 1)], forKey: "alert.sound")
+        defaults.set(autoTradeCooldownPicker.selectedTag(), forKey: "autoTrade.cooldownSeconds")
+        defaults.set(pairHistoryWindowPicker.selectedTag(), forKey: "pairHistory.windowSeconds")
     }
 
     @objc private func settingChanged(_ sender: NSButton) {
@@ -344,6 +381,12 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if alertSwitch.state == .off { stopAlertSound() }
         guard backend?.isRunning == true else { return }
         postJSON(path: "/api/midpoint-alerts", body: alertPayload(), retries: 2) { _, _, _ in }
+    }
+
+    @objc private func tradingSettingsChanged(_ sender: Any?) {
+        saveNativeSettings()
+        guard backend?.isRunning == true else { return }
+        postJSON(path: "/api/trading-settings", body: tradingSettingsPayload(), retries: 2) { _, _, _ in }
     }
 
     func controlTextDidEndEditing(_ obj: Notification) { alertSettingsChanged(nil) }

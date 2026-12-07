@@ -1707,6 +1707,7 @@ td.spot-divider-td {
 .pair-sort-control { flex:0 1 300px; min-width:220px; }
 .pair-alert-button { margin-top:6px; width:100%; max-width:140px; border-color:rgba(251,191,36,.42); color:#fcd34d; }
 .pair-alert-button.is-active { background:rgba(251,191,36,.12); box-shadow:0 0 12px rgba(251,191,36,.12); }
+.pair-alert-button.is-cooling { border-color:rgba(251,191,36,.78); color:#fde68a; background:rgba(251,191,36,.16); box-shadow:0 0 14px rgba(251,191,36,.25); font-variant-numeric:tabular-nums; }
 .pair-alert-modal { max-width:520px; }
 .pair-alert-modal .form-hint { margin-top:5px; }
 .pair-alert-section { padding:14px; border:1px solid var(--border-subtle); border-radius:10px; background:rgba(15,23,42,.4); }

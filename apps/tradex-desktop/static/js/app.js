@@ -25,6 +25,24 @@ let pairAlertConfigs = null;
 let activePairAlertKey = '';
 let activePairAlertContext = null;
 
+const TRADE_SETTING_WINDOWS = [300, 600, 900, 1800, 3600, 7200, 14400];
+function getAutoTradeCooldownSeconds() {
+  const value = Number(latestState?.trading_settings?.auto_trade_cooldown_seconds
+    ?? localStorage.getItem('tradex.autoTradeCooldownSeconds'));
+  return TRADE_SETTING_WINDOWS.includes(value) ? value : 900;
+}
+
+function getPairHistoryWindowSeconds() {
+  const value = Number(latestState?.trading_settings?.pair_history_window_seconds
+    ?? localStorage.getItem('tradex.pairHistoryWindowSeconds'));
+  return TRADE_SETTING_WINDOWS.includes(value) ? value : 900;
+}
+
+function tradeWindowLabel(seconds) {
+  const value = Number(seconds) || 900;
+  return value < 3600 ? `${value / 60} minutes` : `${value / 3600} hour${value === 3600 ? '' : 's'}`;
+}
+
 // Toast Notification Engine
 function showToast(message, type = 'info') {
   const container = document.getElementById('toastContainer');
@@ -86,6 +104,7 @@ function snapshotUnderlyingSpot(index) {
 async function init() {
   updateClock();
   setInterval(updateClock, 1000);
+  setInterval(updatePairAlertCooldownButtons, 1000);
   _applyBrokerModeUI();
 
   // Render browser-saved positions before waiting for the server. This keeps
@@ -140,6 +159,32 @@ function resetWorkloadPolling() {
   // Poll market snapshots often enough for live quotes while leaving time for
   // the option-chain and PnL views to paint smoothly between updates.
   workloadPollTimer = setInterval(poll, marketDataActive && scrapingOn ? 1500 : 5000);
+}
+
+function updatePairAlertCooldownButtons() {
+  document.querySelectorAll('.pair-alert-button[data-cooldown-until]').forEach(button => {
+    const until = Number(button.dataset.cooldownUntil) || 0;
+    const remaining = Math.max(0, until - Date.now());
+    if (remaining > 0) {
+      const seconds = Math.ceil(remaining / 1000);
+      const minutesPart = String(Math.floor(seconds / 60)).padStart(2, '0');
+      const secondsPart = String(seconds % 60).padStart(2, '0');
+      button.textContent = `⏳ ${minutesPart}:${secondsPart}`;
+      button.title = 'Recommended pairs changed. Auto-entry is observing market data; this timer shows the remaining cooldown.';
+      return;
+    }
+
+    if (until > 0) {
+      button.dataset.cooldownUntil = '0';
+      button.classList.remove('is-cooling');
+      const blocked = button.dataset.entryBlocked === 'true';
+      const autoEntry = button.dataset.autoEntryOn === 'true';
+      button.textContent = blocked ? '⏳ Waiting funds' : (autoEntry ? '⚡ Auto-entry ON' : '🔔 Pair alerts');
+      button.title = blocked
+        ? 'Auto-entry is waiting for sufficient funds or recommendation budget'
+        : (autoEntry ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm');
+    }
+  });
 }
 
 function applyWorkloads(value) {
@@ -349,14 +394,49 @@ function observePairRequirement(key, currentRequirement) {
   }
 
   const current = Math.max(0, Number(currentRequirement) || 0);
+  const now = Date.now();
   const previous = pairRequirementHistory[key];
+  const bucketMs = 30_000;
+  const maxStoredWindowMs = 4 * 60 * 60 * 1000;
+  let samples = Array.isArray(previous?.samples)
+    ? previous.samples.filter(sample => Array.isArray(sample) && sample.length >= 3
+      && Number.isFinite(Number(sample[0])) && Number.isFinite(Number(sample[1])) && Number.isFinite(Number(sample[2])))
+      .map(sample => [Number(sample[0]), Number(sample[1]), Number(sample[2])])
+    : [];
+  // Seed migrated all-time records with their last current value only. Old
+  // lifetime extremes must not leak into the new rolling-window calculations.
+  if (!samples.length && previous && Number(previous.updatedAt) > now - maxStoredWindowMs) {
+    const priorCurrent = Math.max(0, Number(previous.current) || current);
+    samples.push([Math.floor(Number(previous.updatedAt) / bucketMs) * bucketMs, priorCurrent, priorCurrent]);
+  }
+  const bucketStart = Math.floor(now / bucketMs) * bucketMs;
+  const lastSample = samples[samples.length - 1];
+  if (lastSample?.[0] === bucketStart) {
+    lastSample[1] = Math.max(lastSample[1], current);
+    lastSample[2] = Math.min(lastSample[2], current);
+  } else {
+    samples.push([bucketStart, current, current]);
+  }
+  const retentionCutoff = now - maxStoredWindowMs;
+  samples = samples.filter(sample => sample[0] >= retentionCutoff);
+  const selectedWindowMs = getPairHistoryWindowSeconds() * 1000;
+  const selectedCutoff = now - selectedWindowMs;
+  const selectedSamples = samples.filter(sample => sample[0] >= selectedCutoff);
   const observation = {
-    max: previous ? Math.max(Number(previous.max) || 0, current) : current,
-    least: previous ? Math.min(Number(previous.least) || current, current) : current,
+    max: Math.max(current, ...selectedSamples.map(sample => sample[1])),
+    least: Math.min(current, ...selectedSamples.map(sample => sample[2])),
     current,
-    updatedAt: Date.now()
+    updatedAt: now,
+    samples
   };
+  const previousSamples = Array.isArray(previous?.samples) ? previous.samples : [];
+  const sampleWindowChanged = previousSamples.length !== samples.length
+    || Number(previousSamples[0]?.[0] || 0) !== Number(samples[0]?.[0] || 0)
+    || Number(previousSamples[previousSamples.length - 1]?.[0] || 0) !== Number(samples[samples.length - 1]?.[0] || 0)
+    || Number(previousSamples[previousSamples.length - 1]?.[1] || 0) !== Number(samples[samples.length - 1]?.[1] || 0)
+    || Number(previousSamples[previousSamples.length - 1]?.[2] || 0) !== Number(samples[samples.length - 1]?.[2] || 0);
   const changed = !previous
+    || sampleWindowChanged
     || Math.abs(observation.max - Number(previous.max || 0)) >= 0.005
     || Math.abs(observation.least - Number(previous.least || 0)) >= 0.005
     || Math.abs(observation.current - Number(previous.current || 0)) >= 0.005;
@@ -364,9 +444,14 @@ function observePairRequirement(key, currentRequirement) {
     pairRequirementHistory[key] = observation;
     if (!pairRequirementHistorySaveTimer) {
       pairRequirementHistorySaveTimer = setTimeout(() => {
+        const historyCutoff = Date.now() - 4 * 60 * 60 * 1000;
         const entries = Object.entries(pairRequirementHistory)
+          .map(([entryKey, value]) => [entryKey, {
+            ...value,
+            samples: Array.isArray(value?.samples) ? value.samples.filter(sample => Number(sample?.[0]) >= historyCutoff) : []
+          }])
           .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
-          .slice(0, 1000);
+          .slice(0, 200);
         pairRequirementHistory = Object.fromEntries(entries);
         try { localStorage.setItem('tradex.pairRequirementHistory', JSON.stringify(pairRequirementHistory)); } catch (_) {}
         pairRequirementHistorySaveTimer = null;
@@ -415,13 +500,17 @@ function updateRecommendedPairCooldown(pairs, index, expiry) {
     .sort());
   const previous = getRecommendedPairCooldownState();
   const now = Date.now();
+  const cooldownSeconds = getAutoTradeCooldownSeconds();
   let next = previous;
   if (previous.signature === null) {
-    next = { signature, changedAt: now, until: now + 15 * 60 * 1000 };
-    showToast('Recommendations loaded. Auto-entry is observing prices and requirements for 15 minutes.', 'info');
+    next = { signature, changedAt: now, cooldownSeconds, until: now + cooldownSeconds * 1000 };
+    showToast(`Recommendations loaded. Auto-entry is observing prices and requirements for ${tradeWindowLabel(cooldownSeconds)}.`, 'info');
   } else if (previous.signature !== signature) {
-    next = { signature, changedAt: now, until: now + 15 * 60 * 1000 };
-    showToast('Recommended pairs changed. Auto-entry is observing prices and requirements for 15 minutes.', 'info');
+    next = { signature, changedAt: now, cooldownSeconds, until: now + cooldownSeconds * 1000 };
+    showToast(`Recommended pairs changed. Auto-entry is observing prices and requirements for ${tradeWindowLabel(cooldownSeconds)}.`, 'info');
+  } else if (Number(previous.cooldownSeconds) !== cooldownSeconds) {
+    const changedAt = Number(previous.changedAt) || now;
+    next = { ...previous, cooldownSeconds, changedAt, until: changedAt + cooldownSeconds * 1000 };
   }
   recommendedPairCooldownState = next;
   recommendedPairSignatureReady = true;
@@ -1362,7 +1451,12 @@ function renderPairs() {
     pairsToRender = candidatePairs;
   }
 
-  updateRecommendedPairCooldown(pairsToRender, name, expiry);
+  const hasResolvedLiveRecommendations = latestState?.enabled === true
+    && latestState?.is_cached !== true
+    && !!expiry
+    && rows.some(row => String(row.index || '').toUpperCase() === String(name).toUpperCase()
+      && String(row.expiry || '') === String(expiry));
+  if (hasResolvedLiveRecommendations) updateRecommendedPairCooldown(pairsToRender, name, expiry);
   const out = [];
 
   for (const p of pairsToRender) {
@@ -1393,6 +1487,7 @@ function renderPairs() {
     const discountPercent = maxDiscount > 0
       ? Math.max(0, (discount / maxDiscount) * 100)
       : 0;
+    const pairHistoryWindowLabel = tradeWindowLabel(getPairHistoryWindowSeconds());
     const budgetRange = maxRequiredBudget - leastRequiredBudget;
     const markerPct = budgetRange > 0
       ? Math.max(0, Math.min(100, ((maxRequiredBudget - currentRequiredBudget) / budgetRange) * 100))
@@ -1405,8 +1500,10 @@ function renderPairs() {
     const pairAlert = getPairAlertConfigs()[alertKey] || {};
     const alertLive = latestState?.enabled === true && latestState?.is_cached !== true;
     evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, pairContext, alertLive);
-    const autoEntryCooldownRemaining = Math.max(0, Number(getRecommendedPairCooldownState().until) - Date.now());
-    const autoEntryCooldownMinutes = Math.ceil(autoEntryCooldownRemaining / 60000);
+    const autoEntryCooldownUntil = Number(getRecommendedPairCooldownState().until) || 0;
+    const autoEntryCooldownRemaining = Math.max(0, autoEntryCooldownUntil - Date.now());
+    const autoEntryCooldownSeconds = Math.ceil(autoEntryCooldownRemaining / 1000);
+    const autoEntryCooldownClock = `${String(Math.floor(autoEntryCooldownSeconds / 60)).padStart(2, '0')}:${String(autoEntryCooldownSeconds % 60).padStart(2, '0')}`;
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -1513,9 +1610,10 @@ function renderPairs() {
             style="margin-top:6px; width:100%; max-width:160px; border-color:rgba(56,189,248,.5); color:#7dd3fc;">
             ＋ Add to Position P&amp;L
           </button>
-          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.autoEnter || pairAlert.alarmEnabled ? 'is-active' : ''}"
+          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.autoEnter || pairAlert.alarmEnabled ? 'is-active' : ''} ${autoEntryCooldownRemaining > 0 ? 'is-cooling' : ''}"
+            data-cooldown-until="${autoEntryCooldownRemaining > 0 ? autoEntryCooldownUntil : 0}" data-auto-entry-on="${pairAlert.autoEnter === true}" data-entry-blocked="${pairAlert.autoEntryBlocked === true}"
             onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
-            title="${pairAlert.autoEntryBlocked ? `Auto-entry waiting: needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available ₹${formatMoney(pairAlert.autoEntryAvailable)}; budget ₹${formatMoney(pairAlert.autoEntryBudget)}` : (pairAlert.autoEnter && autoEntryCooldownRemaining > 0 ? 'Auto-entry is observing this recommendation before trading' : (pairAlert.autoEnter ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm'))}">${pairAlert.autoEntryBlocked ? '⏳ Waiting funds' : (pairAlert.autoEnter && autoEntryCooldownRemaining > 0 ? `⏳ Observe ${autoEntryCooldownMinutes}m` : (pairAlert.autoEnter ? '⚡ Auto-entry ON' : '🔔 Pair alerts'))}</button>
+            title="${autoEntryCooldownRemaining > 0 ? 'Recommended pairs changed. Auto-entry is observing market data during this countdown.' : (pairAlert.autoEntryBlocked ? `Auto-entry waiting: needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available ₹${formatMoney(pairAlert.autoEntryAvailable)}; budget ₹${formatMoney(pairAlert.autoEntryBudget)}` : (pairAlert.autoEnter ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm'))}">${autoEntryCooldownRemaining > 0 ? `⏳ ${autoEntryCooldownClock}` : (pairAlert.autoEntryBlocked ? '⏳ Waiting funds' : (pairAlert.autoEnter ? '⚡ Auto-entry ON' : '🔔 Pair alerts'))}</button>
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
@@ -1537,7 +1635,7 @@ function renderPairs() {
       <tr class="pair-live-price-row">
         <td colspan="5">
           <div class="pair-live-price-band">
-            <div class="pair-price-band-labels"><span>Max requirement <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
+            <div class="pair-price-band-labels"><span>Max requirement · last ${pairHistoryWindowLabel} <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement · last ${pairHistoryWindowLabel} <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
             <div class="pair-price-band-track" aria-label="Current required budget compared with maximum and least requirements">
               <div class="pair-price-band-fill"></div>
               <span class="pair-price-band-marker" style="left:${markerPct}%"></span>
@@ -4069,7 +4167,11 @@ async function poll() {
       // Keep the selected pair recommendations and their cooldown fresh while
       // auto-entry is enabled, even when the user is viewing another section.
       renderPairs();
-    } else if (visibleTab === 'pnl' && tradeXWorkloads.sections.pnl) {
+    }
+
+    // Pair recommendation monitoring and the visible PnL view are independent:
+    // rendering hidden pair recommendations must not prevent live PnL refreshes.
+    if (visibleTab === 'pnl' && tradeXWorkloads.sections.pnl) {
       renderPnlFromPoll();
     } else if (visibleTab === 'automation') {
       renderSheetsProgress(s);

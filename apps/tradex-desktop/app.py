@@ -124,6 +124,12 @@ DEFAULT_WORKLOADS = {
     "instruments": {"NIFTY": False, "SENSEX": False, "GOLDM": False, "SILVERM": False},
 }
 WORKLOADS_PATH = DATA_DIR / "workloads.json"
+TRADING_SETTINGS_PATH = DATA_DIR / "trading_settings.json"
+ALLOWED_TRADING_WINDOWS = {300, 600, 900, 1800, 3600, 7200, 14400}
+DEFAULT_TRADING_SETTINGS = {
+    "auto_trade_cooldown_seconds": 900,
+    "pair_history_window_seconds": 900,
+}
 
 
 def load_workloads() -> dict[str, dict[str, bool]]:
@@ -139,6 +145,43 @@ def load_workloads() -> dict[str, dict[str, bool]]:
 
 
 workloads = load_workloads()
+
+
+def load_trading_settings() -> dict[str, int]:
+    try:
+        saved = json.loads(TRADING_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    result = {}
+    for key, default in DEFAULT_TRADING_SETTINGS.items():
+        try:
+            value = int(saved.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        result[key] = value if value in ALLOWED_TRADING_WINDOWS else default
+    return result
+
+
+trading_settings = load_trading_settings()
+
+
+def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
+    global trading_settings
+    incoming = data if isinstance(data, dict) else {}
+    result = {}
+    for key, default in DEFAULT_TRADING_SETTINGS.items():
+        try:
+            value = int(incoming.get(key, trading_settings.get(key, default)))
+        except (TypeError, ValueError):
+            value = trading_settings.get(key, default)
+        result[key] = value if value in ALLOWED_TRADING_WINDOWS else default
+    with lock:
+        trading_settings = result
+        try:
+            TRADING_SETTINGS_PATH.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        except OSError as exc:
+            log_event(f"Could not save trading settings: {exc}", "error")
+    return dict(trading_settings)
 
 DEFAULT_MIDPOINT_ALERTS = {"enabled": True, "below": 20.0, "above": 30.0, "sound": "chime"}
 MIDPOINT_ALERTS_PATH = DATA_DIR / "midpoint_alerts.json"
@@ -1444,6 +1487,18 @@ def update_workloads():
     return jsonify(ok=True, **save_workloads(data))
 
 
+@app.get("/api/trading-settings")
+def get_trading_settings():
+    with lock:
+        return jsonify(trading_settings)
+
+
+@app.post("/api/trading-settings")
+def update_trading_settings():
+    data = request.get_json(force=True)
+    return jsonify(ok=True, settings=save_trading_settings(data))
+
+
 @app.get("/api/midpoint-alerts")
 def get_midpoint_alert_settings():
     with lock:
@@ -1609,6 +1664,7 @@ def get_state():
         result["underlying_details"] = {}
     result["workloads"] = workloads
     with lock:
+        result["trading_settings"] = dict(trading_settings)
         result["midpoint_alerts"] = dict(midpoint_alerts)
     result["refresh_seconds"] = float(config.get("refresh_seconds", 2.0))
     # Full chains are fetched on demand by each Portfolio PnL card. Keep the
