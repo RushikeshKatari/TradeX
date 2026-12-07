@@ -17,38 +17,6 @@ let workloadPollTimer = null;
 let currentFilterStrike = '';
 let currentLogLevel = 'all';
 let paperAccountBalance = 100000;
-let recommendedPairPricePeaks = {};
-let pairPricePeakSaveTimer = null;
-try { recommendedPairPricePeaks = JSON.parse(localStorage.getItem('tradex.recommendedPairPricePeaks') || '{}') || {}; } catch (_) {}
-
-function observeRecommendedPairPrices(key, callPrice, putPrice, callLots, putLots, lotSize, live) {
-  let peak = recommendedPairPricePeaks[key];
-  const hadLivePeak = !!peak;
-  if (!peak) peak = { call: callPrice, put: putPrice, updatedAt: Date.now() };
-  let changed = false;
-  if (live) {
-    if (callPrice > Number(peak.call || 0) || putPrice > Number(peak.put || 0) || !hadLivePeak) {
-      peak = { call: Math.max(callPrice, Number(peak.call) || 0), put: Math.max(putPrice, Number(peak.put) || 0), updatedAt: Date.now() };
-      recommendedPairPricePeaks[key] = peak;
-      changed = true;
-    }
-  }
-  if (changed && !pairPricePeakSaveTimer) {
-    pairPricePeakSaveTimer = setTimeout(() => {
-      const entries = Object.entries(recommendedPairPricePeaks)
-        .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
-        .slice(0, 500);
-      recommendedPairPricePeaks = Object.fromEntries(entries);
-      localStorage.setItem('tradex.recommendedPairPricePeaks', JSON.stringify(recommendedPairPricePeaks));
-      pairPricePeakSaveTimer = null;
-    }, 500);
-  }
-  const discount = peak
-    ? Math.max(0, (Number(peak.call) - callPrice) * callLots * lotSize
-      + (Number(peak.put) - putPrice) * putLots * lotSize)
-    : 0;
-  return { discount, hasTrackedHigh: hadLivePeak || live };
-}
 
 // Toast Notification Engine
 function showToast(message, type = 'info') {
@@ -1013,21 +981,16 @@ function renderPairs() {
     const adjustedCost = callInvest + putInvest;
     const withinBudget = adjustedCost <= budget + 0.005 && adjustedCost <= availableFunds + 0.005;
     const encodedLotsKey = encodeURIComponent(lotSelection.key);
-    const pairPeakKey = `${name}|${expiry}|${ce}|${pe}`;
-    const pairPriceLive = latestState?.enabled === true && latestState?.is_cached !== true;
-    const pairDiscount = observeRecommendedPairPrices(pairPeakKey, cp, pp, callLots, putLots, lot, pairPriceLive);
-    let priceRangeHigh = Math.max(Number(ce), Number(pe));
-    let priceRangeLow = Math.min(Number(ce), Number(pe));
-    if (priceRangeHigh === priceRangeLow) {
-      const belowSpotStrike = availableStrikes.filter(strike => strike < spot).pop();
-      const aboveSpotStrike = availableStrikes.find(strike => strike > spot);
-      priceRangeLow = belowSpotStrike ?? (priceRangeLow - interval);
-      priceRangeHigh = aboveSpotStrike ?? (priceRangeHigh + interval);
-    }
-    const rangeWidth = Math.max(1, priceRangeHigh - priceRangeLow);
-    const markerPct = Math.max(0, Math.min(100, ((priceRangeHigh - spot) / rangeWidth) * 100));
+    const maxRequiredBudget = Math.max(0, budget);
+    const leastRequiredBudget = (cp + pp) * lot;
+    const currentRequiredBudget = adjustedCost;
+    const discount = maxRequiredBudget - currentRequiredBudget;
+    const budgetRange = maxRequiredBudget - leastRequiredBudget;
+    const markerPct = budgetRange > 0
+      ? Math.max(0, Math.min(100, ((maxRequiredBudget - currentRequiredBudget) / budgetRange) * 100))
+      : 50;
     const markerLabelPct = Math.max(9, Math.min(91, markerPct));
-    const discountValue = pairDiscount.hasTrackedHigh ? `₹${formatMoney(pairDiscount.discount)}` : '—';
+    const discountValue = `${discount < 0 ? '−' : ''}₹${formatMoney(Math.abs(discount))}`;
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -1152,18 +1115,18 @@ function renderPairs() {
       </tr>
     `);
     out.push(`
-      <tr class="pair-live-price-row" data-pair-price-key="${esc(pairPeakKey)}">
+      <tr class="pair-live-price-row">
         <td colspan="5">
           <div class="pair-live-price-band">
-            <div class="pair-price-band-labels"><span>Highest strike <strong>₹${formatMoney(priceRangeHigh)}</strong></span><span>Lowest strike <strong>₹${formatMoney(priceRangeLow)}</strong></span></div>
-            <div class="pair-price-band-track" aria-label="Underlying price moving between this pair's strike bounds">
+            <div class="pair-price-band-labels"><span>Max budget requirement <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
+            <div class="pair-price-band-track" aria-label="Current required budget compared with maximum and least requirements">
               <div class="pair-price-band-fill"></div>
               <span class="pair-price-band-marker" style="left:${markerPct}%"></span>
-              <span class="pair-price-current-label" style="left:${markerLabelPct}%">▼ ₹${formatMoney(spot)} <small>current price</small></span>
+              <span class="pair-price-current-label" style="left:${markerLabelPct}%">▼ ₹${formatMoney(currentRequiredBudget)} <small>current requirement</small></span>
             </div>
             <div class="pair-price-band-footer">
-              <span class="pair-price-band-live ${pairPriceLive ? 'is-live' : ''}">${pairPriceLive ? 'LIVE PRICE' : 'LAST PRICE'}</span>
-              <span class="pair-current-discount" title="Discount from the highest live CE and PE premiums observed for this pair, multiplied by the selected lots and lot size.">Current discount <strong>${discountValue}</strong></span>
+              <span class="pair-price-band-live">CURRENT LOTS · ${callLots}:${putLots}</span>
+              <span class="pair-current-discount" title="Current discount = maximum required budget − current required budget.">Current discount <strong>${discountValue}</strong></span>
             </div>
           </div>
         </td>
