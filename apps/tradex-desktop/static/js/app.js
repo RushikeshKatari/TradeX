@@ -19,6 +19,9 @@ let currentLogLevel = 'all';
 let paperAccountBalance = 100000;
 let pairRequirementHistory = null;
 let pairRequirementHistorySaveTimer = null;
+let pairAlertConfigs = null;
+let activePairAlertKey = '';
+let activePairAlertContext = null;
 
 // Toast Notification Engine
 function showToast(message, type = 'info') {
@@ -366,6 +369,135 @@ function observePairRequirement(key, currentRequirement) {
     }
   }
   return observation;
+}
+
+function getPairAlertConfigs() {
+  if (!pairAlertConfigs) {
+    try { pairAlertConfigs = JSON.parse(localStorage.getItem('tradex.pairAlerts') || '{}') || {}; }
+    catch (_) { pairAlertConfigs = {}; }
+  }
+  return pairAlertConfigs;
+}
+
+function savePairAlertConfigs() {
+  try { localStorage.setItem('tradex.pairAlerts', JSON.stringify(getPairAlertConfigs())); }
+  catch (error) { showToast(`Could not save pair alerts: ${error.message}`, 'error'); }
+}
+
+function togglePairAutoEnterFields() {
+  const fields = document.getElementById('pairAutoEnterFields');
+  if (fields) fields.hidden = !document.getElementById('pairAutoEnterEnabled')?.checked;
+}
+
+function togglePairDiscountFields() {
+  const fields = document.getElementById('pairDiscountFields');
+  if (fields) fields.hidden = !document.getElementById('pairDiscountAlarmEnabled')?.checked;
+}
+
+function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedExpiry, ce, pe, cp, pp, callLots, putLots, lotSize) {
+  activePairAlertKey = decodeURIComponent(encodedKey || '');
+  activePairAlertContext = { index: decodeURIComponent(encodedIndex || ''), expiry: decodeURIComponent(encodedExpiry || ''), ce, pe, cp, pp, callLots, putLots, lotSize };
+  const settings = getPairAlertConfigs()[activePairAlertKey] || {};
+  document.getElementById('pairAlertContract').textContent = decodeURIComponent(encodedLabel || 'Configure alerts for this pair');
+  document.getElementById('pairAutoEnterEnabled').checked = settings.autoEnter === true;
+  document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? '';
+  document.getElementById('pairAutoTarget').value = settings.targetProfit ?? '';
+  document.getElementById('pairAutoStop').value = settings.stopLoss ?? '';
+  document.getElementById('pairDiscountAlarmEnabled').checked = settings.alarmEnabled === true;
+  document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? '';
+  document.getElementById('pairAlertError').textContent = '';
+  togglePairAutoEnterFields();
+  togglePairDiscountFields();
+  document.getElementById('pairAlertModal').classList.add('open');
+}
+
+function closePairAlertSettings() {
+  document.getElementById('pairAlertModal').classList.remove('open');
+  activePairAlertKey = '';
+  activePairAlertContext = null;
+}
+
+async function savePairAlertSettings() {
+  const autoEnter = document.getElementById('pairAutoEnterEnabled').checked;
+  const alarmEnabled = document.getElementById('pairDiscountAlarmEnabled').checked;
+  const autoEntryDiscount = Number(document.getElementById('pairAutoEntryDiscount').value) || 0;
+  const targetProfit = Number(document.getElementById('pairAutoTarget').value) || 0;
+  const stopLoss = Number(document.getElementById('pairAutoStop').value) || 0;
+  const discountThreshold = Number(document.getElementById('pairDiscountThreshold').value) || 0;
+  const error = document.getElementById('pairAlertError');
+  if (!activePairAlertKey) return;
+  if (autoEnter && autoEntryDiscount <= 0) {
+    error.textContent = 'Enter an auto-entry discount greater than ₹0.';
+    return;
+  }
+  if (alarmEnabled && discountThreshold <= 0) {
+    error.textContent = 'Enter a discount greater than ₹0 to enable the alarm.';
+    return;
+  }
+  if (targetProfit < 0 || stopLoss < 0) {
+    error.textContent = 'Target profit and stop loss must be zero or greater.';
+    return;
+  }
+
+  const configs = getPairAlertConfigs();
+  const alertKey = activePairAlertKey;
+  const previous = configs[alertKey] || {};
+  const context = activePairAlertContext;
+  configs[alertKey] = {
+    ...previous,
+    autoEnter,
+    autoEntryDiscount,
+    targetProfit,
+    stopLoss,
+    alarmEnabled,
+    discountThreshold,
+    alarmFired: false,
+    autoEntryFired: autoEnter ? previous.autoEntryFired === true : false
+  };
+  savePairAlertConfigs();
+  closePairAlertSettings();
+  if (alarmEnabled && !entryAlertSoundReady) {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        entryAlertAudioContext = entryAlertAudioContext || new AudioContextClass();
+        await entryAlertAudioContext.resume();
+        entryAlertSoundReady = entryAlertAudioContext.state === 'running';
+      }
+    } catch (_) {}
+  }
+  renderPairs();
+  showToast(autoEnter ? 'Pair alerts saved. Auto-entry is armed for the configured discount.' : 'Pair alerts saved.', 'success');
+}
+
+function evaluatePairAlerts(alertKey, discount, label, context, live) {
+  const settings = getPairAlertConfigs()[alertKey];
+  if (!settings) return;
+
+  if (live && settings.autoEnter && !settings.autoEntryFired
+      && Number(settings.autoEntryDiscount) > 0 && discount >= Number(settings.autoEntryDiscount)) {
+    settings.autoEntryFired = true;
+    savePairAlertConfigs();
+    const safeExit = Number(settings.targetProfit) > 0 || Number(settings.stopLoss) > 0
+      ? { target_min: 0, target_max: Number(settings.targetProfit) || 0, stop_loss: Number(settings.stopLoss) || 0 }
+      : null;
+    setTimeout(() => addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
+      context.cp, context.pp, context.callLots, context.putLots, context.lotSize, safeExit), 0);
+  }
+
+  if (!settings.alarmEnabled || !(Number(settings.discountThreshold) > 0)) return;
+  const reached = live && discount >= Number(settings.discountThreshold);
+  if (reached && !settings.alarmFired) {
+    settings.alarmFired = true;
+    savePairAlertConfigs();
+    const message = `${label}: discount ₹${formatMoney(discount)} reached your ₹${formatMoney(settings.discountThreshold)} alert.`;
+    showToast(`🔔 ${message}`, 'success');
+    if (entryAlertSoundReady && !entryAlertMuted) playMidpointAlertSound();
+    if ('Notification' in window && Notification.permission === 'granted') new Notification('TradeX pair discount alert', { body: message });
+  } else if (!reached && settings.alarmFired) {
+    settings.alarmFired = false;
+    savePairAlertConfigs();
+  }
 }
 
 function getPairLotSelection(index, expiry, callStrike, putStrike, recommendedCallLots, recommendedPutLots) {
@@ -1029,6 +1161,12 @@ function renderPairs() {
       : 50;
     const markerLabelPct = Math.max(9, Math.min(91, markerPct));
     const discountValue = `${discount < 0 ? '−' : ''}₹${formatMoney(Math.abs(discount))}`;
+    const alertKey = `${String(name).toUpperCase()}|${expiry}|${ce}|${pe}`;
+    const encodedAlertKey = encodeURIComponent(alertKey);
+    const encodedAlertLabel = encodeURIComponent(`${name} ${expiry} · ${ce} CE / ${pe} PE`);
+    const pairAlert = getPairAlertConfigs()[alertKey] || {};
+    const alertLive = latestState?.enabled === true && latestState?.is_cached !== true;
+    evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, { index: name, expiry, ce, pe, cp, pp, callLots, putLots, lotSize: lot }, alertLive);
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -1135,6 +1273,9 @@ function renderPairs() {
             style="margin-top:6px; width:100%; max-width:160px; border-color:rgba(56,189,248,.5); color:#7dd3fc;">
             ＋ Add to Position P&amp;L
           </button>
+          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.autoEnter || pairAlert.alarmEnabled ? 'is-active' : ''}"
+            onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
+            title="Configure automatic paper entry and discount alarm">🔔 Pair alerts</button>
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
@@ -3138,7 +3279,7 @@ function savePnlPosition() {
   showToast('Options position saved!', 'success');
 }
 
-function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEntry, putEntry, callLots, putLots, lotSize) {
+function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEntry, putEntry, callLots, putLots, lotSize, safeExit = null) {
   const index = decodeURIComponent(encodedIndex);
   const expiry = decodeURIComponent(encodedExpiry);
   const rows = latestState?.rows || [];
@@ -3170,14 +3311,16 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   const selectedBudget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), available);
   if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
     showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
-    return;
+    return false;
   }
+  if (safeExit && (Number(safeExit.target_max) > 0 || Number(safeExit.stop_loss) > 0)) position.safe_exit = safeExit;
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   renderPnl();
   renderPairs();
   showPageTab('pnl');
   showToast(`Added ${index} ${callStrike} CE + ${putStrike} PE as one paper position.`, 'success');
+  return true;
 }
 
 let editingPnlPositionId = null;

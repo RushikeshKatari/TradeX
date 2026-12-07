@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TradeX Pro · Options Chain &amp; Trading Terminal</title>
   <link rel="icon" type="image/png" href="/static/images/tradex-logo.png">
-  <link rel="stylesheet" href="/static/css/main.css?v=2.20">
+  <link rel="stylesheet" href="/static/css/main.css?v=2.21">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -133,30 +133,18 @@
               <div class="card-title">
                 <span>🎯 Affordable Symmetric Pair Finder</span>
               </div>
-              <div class="card-subtitle">
-                Calibrated CE &amp; PE pairs with optimal delta hedging and automated lot budgeting.
-              </div>
             </div>
           </div>
 
-          <!-- Streamlined Parameter Input Form -->
-          <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; flex-wrap: wrap;">
-            <div class="form-group" style="flex: 1; min-width: 220px;">
+          <div class="pair-finder-controls">
+            <div class="pair-budget-control">
               <label for="pairBudgetNumber">Budget used for recommendations (₹)</label>
-              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Maximum ₹<span id="pairBudgetMaximum">0.00</span> from available funds</span></div>
+              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Max ₹<span id="pairBudgetMaximum">0.00</span></span></div>
               <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="100000" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
-              <span class="form-hint">Drag to choose the budget. The slider cannot exceed available funds; recommendations update as you adjust it.</span>
-              <div class="preset-buttons">
-                <button type="button" class="preset-btn" onclick="setBudgetPreset(15000)">₹15k</button>
-                <button type="button" class="preset-btn" onclick="setBudgetPreset(25000)">₹25k</button>
-                <button type="button" class="preset-btn" onclick="setBudgetPreset(50000)">₹50k</button>
-                <button type="button" class="preset-btn" onclick="setBudgetPreset(100000)">₹1L</button>
-              </div>
             </div>
-
-            <div class="form-group" style="min-width: 260px;">
-              <label for="pairSortFilter">Sorting Filter</label>
-              <select id="pairSortFilter" class="form-control" onchange="renderPairs()" style="font-size: 13px; font-weight: 600; padding: 7px 10px;">
+            <div class="pair-sort-control">
+              <label for="pairSortFilter">Filter</label>
+              <select id="pairSortFilter" class="form-control" onchange="renderPairs()" aria-label="Filter recommended pairs">
                 <option value="equidistance">Equidistance</option>
                 <option value="equidistance_desc">Equidistance (Large to Small)</option>
                 <option value="budget_desc">High budget usage to Low</option>
@@ -164,25 +152,6 @@
                 <option value="default">Default Recommended (0/100, -100/0, ±100..±800, all)</option>
               </select>
             </div>
-
-            <!-- Automatic Backend Meta Badges -->
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding-bottom: 4px;">
-              <div class="metric-pill" title="Target expiry automatically selected to latest">
-                <span class="label">Expiry</span>
-                <span class="val highlight" id="autoExpiryBadge">Latest</span>
-              </div>
-              <div class="metric-pill" title="Backend lot sizing rules applied">
-                <span class="label">Lot</span>
-                <span class="val" id="backendLotBadge">Auto</span>
-              </div>
-              <div class="metric-pill" id="dataSourceBadgePill" title="Source of active quotes">
-                <span class="status-dot active" id="dataSourceDot"></span>
-                <span class="label">Feed</span>
-                <span class="val" id="dataSourceText">Live</span>
-              </div>
-            </div>
-
-            <!-- Hidden compatibility inputs for backend logic -->
             <input type="hidden" id="pairExpiry">
             <input type="hidden" id="pairLot">
             <input type="hidden" id="pairDistances">
@@ -850,6 +819,33 @@
     </div>
   </div>
 
+  <div class="modal-backdrop" id="pairAlertModal" onclick="if(event.target===this)closePairAlertSettings()">
+    <div class="modal-box pair-alert-modal">
+      <div class="modal-header">
+        <div><div class="modal-title">Pair alerts</div><div id="pairAlertContract" class="form-hint">Configure automatic paper entry and discount alarm</div></div>
+        <button class="modal-close" type="button" onclick="closePairAlertSettings()">✕</button>
+      </div>
+      <section class="pair-alert-section">
+        <label class="pair-alert-toggle"><input id="pairAutoEnterEnabled" type="checkbox" onchange="togglePairAutoEnterFields()"><span>Auto enter paper trade</span></label>
+        <div id="pairAutoEnterFields" class="pair-alert-fields" hidden>
+          <div class="form-group"><label for="pairAutoTarget">Target profit (₹ P&amp;L)</label><input id="pairAutoTarget" class="form-control" type="number" min="0" step="any" placeholder="Optional"></div>
+          <div class="form-group"><label for="pairAutoStop">Stop loss (₹ P&amp;L)</label><input id="pairAutoStop" class="form-control" type="number" min="0" step="any" placeholder="Optional"></div>
+          <div class="form-group"><label for="pairAutoEntryDiscount">Auto-enter when discount reaches (₹)</label><input id="pairAutoEntryDiscount" class="form-control" type="number" min="0" step="any" placeholder="Enter discount amount"></div>
+          <div class="form-hint">When the selected-lot discount reaches this amount on a live quote, TradeX adds one paper position. Target and stop loss are attached to that position.</div>
+        </div>
+      </section>
+      <section class="pair-alert-section">
+        <label class="pair-alert-toggle"><input id="pairDiscountAlarmEnabled" type="checkbox" onchange="togglePairDiscountFields()"><span>Discount alarm</span></label>
+        <div id="pairDiscountFields" class="pair-alert-fields" hidden>
+          <div class="form-group"><label for="pairDiscountThreshold">Alert when discount reaches (₹)</label><input id="pairDiscountThreshold" class="form-control" type="number" min="0" step="any" placeholder="Enter discount amount"></div>
+          <div class="form-hint">Discount is max observed capital requirement minus current requirement for these selected lots.</div>
+        </div>
+      </section>
+      <div id="pairAlertError" class="form-error"></div>
+      <div class="modal-footer"><button class="btn btn-outline" type="button" onclick="closePairAlertSettings()">Cancel</button><button class="btn btn-primary" type="button" onclick="savePairAlertSettings()">Save alerts</button></div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="quickTradeModal">
     <div class="modal-box quick-trade-modal">
       <div class="modal-header">
@@ -870,7 +866,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.35"></script>
+  <script src="/static/js/app.js?v=2.36"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>
