@@ -387,6 +387,76 @@ function savePairAlertConfigs() {
   catch (error) { showToast(`Could not save pair alerts: ${error.message}`, 'error'); }
 }
 
+function getGlobalAutoEntryConfig() {
+  try {
+    const raw = localStorage.getItem('tradex.globalAutoEntry');
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') return saved;
+    }
+    const legacySettings = Object.values(getPairAlertConfigs())
+      .filter(settings => settings?.autoEnter === true)
+      .sort((a, b) => Number(b.autoEntryFiredAt || 0) - Number(a.autoEntryFiredAt || 0))[0];
+    if (legacySettings) {
+      const migrated = {
+        configured: true,
+        enabled: true,
+        version: `migrated-${Number(legacySettings.autoEntryFiredAt) || Date.now()}`,
+        autoEntryDiscount: Number(legacySettings.autoEntryDiscount) || 0,
+        autoEntryDiscountMode: legacySettings.autoEntryDiscountMode === 'percent' ? 'percent' : 'amount',
+        targetProfit: Number(legacySettings.targetProfit) || 0,
+        targetProfitMode: legacySettings.targetProfitMode === 'percent' ? 'percent' : 'amount',
+        stopLoss: Number(legacySettings.stopLoss) || 0
+      };
+      localStorage.setItem('tradex.globalAutoEntry', JSON.stringify(migrated));
+      return migrated;
+    }
+    return { configured: false, enabled: false };
+  } catch (_) {
+    return { configured: false, enabled: false };
+  }
+}
+
+function saveGlobalAutoEntryConfig(settings) {
+  try { localStorage.setItem('tradex.globalAutoEntry', JSON.stringify(settings)); }
+  catch (error) { showToast(`Could not save auto-entry settings: ${error.message}`, 'error'); }
+}
+
+function applyGlobalAutoEntryToPair(alertKey, context) {
+  const global = getGlobalAutoEntryConfig();
+  const configs = getPairAlertConfigs();
+  const settings = configs[alertKey] || {};
+  if (!global.configured || !global.enabled) return settings;
+
+  const versionChanged = settings.autoEntryGlobalVersion !== global.version;
+  const lotsChanged = Number(settings.callLots) !== Number(context.callLots)
+    || Number(settings.putLots) !== Number(context.putLots)
+    || Number(settings.lotSize) !== Number(context.lotSize);
+  const shouldSave = versionChanged || lotsChanged || settings.autoEntryGlobal !== true;
+  Object.assign(settings, {
+    autoEnter: true,
+    autoEntryGlobal: true,
+    autoEntryGlobalVersion: global.version,
+    autoEntryDiscount: Number(global.autoEntryDiscount) || 0,
+    autoEntryDiscountMode: global.autoEntryDiscountMode === 'percent' ? 'percent' : 'amount',
+    targetProfit: Number(global.targetProfit) || 0,
+    targetProfitMode: global.targetProfitMode === 'percent' ? 'percent' : 'amount',
+    stopLoss: Number(global.stopLoss) || 0,
+    callLots: Number(context.callLots) || 1,
+    putLots: Number(context.putLots) || 1,
+    lotSize: Number(context.lotSize) || 1
+  });
+  if (versionChanged || lotsChanged) {
+    settings.autoEntryFired = false;
+    settings.autoEntryFiredAt = 0;
+    settings.autoEntryBlocked = false;
+    settings.autoEntryBlockNotified = false;
+  }
+  configs[alertKey] = settings;
+  if (shouldSave) savePairAlertConfigs();
+  return settings;
+}
+
 function togglePairAutoEnterFields() {
   const fields = document.getElementById('pairAutoEnterFields');
   if (fields) fields.hidden = !document.getElementById('pairAutoEnterEnabled')?.checked;
@@ -400,7 +470,11 @@ function togglePairDiscountFields() {
 function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedExpiry, ce, pe, cp, pp, callLots, putLots, lotSize) {
   activePairAlertKey = decodeURIComponent(encodedKey || '');
   activePairAlertContext = { index: decodeURIComponent(encodedIndex || ''), expiry: decodeURIComponent(encodedExpiry || ''), ce, pe, cp, pp, callLots, putLots, lotSize };
-  const settings = getPairAlertConfigs()[activePairAlertKey] || {};
+  const storedSettings = getPairAlertConfigs()[activePairAlertKey] || {};
+  const globalSettings = getGlobalAutoEntryConfig();
+  const settings = globalSettings.configured
+    ? { ...storedSettings, ...globalSettings, autoEnter: globalSettings.enabled === true }
+    : storedSettings;
   document.getElementById('pairAlertContract').textContent = decodeURIComponent(encodedLabel || 'Configure alerts for this pair');
   document.getElementById('pairAutoEnterEnabled').checked = settings.autoEnter === true;
   document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? '';
@@ -460,6 +534,17 @@ async function savePairAlertSettings() {
   const alertKey = activePairAlertKey;
   const previous = configs[alertKey] || {};
   const context = activePairAlertContext;
+  const globalVersion = Date.now();
+  saveGlobalAutoEntryConfig({
+    configured: true,
+    enabled: autoEnter,
+    version: globalVersion,
+    autoEntryDiscount,
+    autoEntryDiscountMode,
+    targetProfit,
+    targetProfitMode,
+    stopLoss
+  });
   configs[alertKey] = {
     ...previous,
     autoEnter,
@@ -468,6 +553,8 @@ async function savePairAlertSettings() {
     lotSize: Number(context?.lotSize) || Number(previous.lotSize) || 1,
     autoEntryDiscount,
     autoEntryDiscountMode,
+    autoEntryGlobal: true,
+    autoEntryGlobalVersion: globalVersion,
     targetProfit,
     targetProfitMode,
     stopLoss,
@@ -502,15 +589,21 @@ async function savePairAlertSettings() {
     } catch (_) {}
   }
   renderPairs();
-  showToast(autoEnter ? 'Pair alerts saved. Auto-entry is armed for the configured discount.' : 'Pair alerts saved.', 'success');
+  showToast(autoEnter
+    ? 'Auto-entry is on for recommended pairs and will stay on until switched off.'
+    : 'Auto-entry is off for recommended pairs. Pair alert settings were saved.', 'success');
 }
 
 function evaluateConfiguredPairAlerts(state) {
   if (!state?.enabled || state.is_cached === true || tradeXWorkloads.sections.terminal !== true) return;
   const rows = Array.isArray(state.rows) ? state.rows : [];
   const configs = getPairAlertConfigs();
+  const globalAutoEntry = getGlobalAutoEntryConfig();
   for (const [alertKey, settings] of Object.entries(configs)) {
-    if (!settings?.autoEnter && !settings?.alarmEnabled) continue;
+    const autoEnter = globalAutoEntry.configured
+      ? globalAutoEntry.enabled === true && settings?.autoEntryGlobal === true
+      : settings?.autoEnter === true;
+    if (!autoEnter && !settings?.alarmEnabled) continue;
     const [indexValue, expiry, ceValue, peValue] = alertKey.split('|');
     const index = String(indexValue || '').toUpperCase();
     const ce = Number(ceValue);
@@ -531,6 +624,7 @@ function evaluateConfiguredPairAlerts(state) {
     const historyKey = `${index}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lotSize}`;
     const requirement = observePairRequirement(historyKey, currentRequired);
     const discount = requirement.max - currentRequired;
+    if (autoEnter && globalAutoEntry.enabled) applyGlobalAutoEntryToPair(alertKey, { callLots, putLots, lotSize });
     evaluatePairAlerts(alertKey, discount, `${index} ${ce} CE / ${pe} PE`,
       { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize, maxRequiredBudget: requirement.max }, true);
   }
@@ -559,10 +653,14 @@ function hasOpenPairPosition(context) {
 function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
+  const globalAutoEntry = getGlobalAutoEntryConfig();
+  const autoEnterEnabled = globalAutoEntry.configured
+    ? globalAutoEntry.enabled === true && settings.autoEntryGlobal === true
+    : settings.autoEnter === true;
 
   // Older builds marked autoEntryFired before checking whether the paper balance
   // could fund the order. Re-arm those stale flags once so the live trigger can retry.
-  if (settings.autoEnter && settings.autoEntryFired && !Number(settings.autoEntryFiredAt)) {
+  if (autoEnterEnabled && settings.autoEntryFired && !Number(settings.autoEntryFiredAt)) {
     settings.autoEntryFired = false;
     settings.autoEntryBlocked = false;
     savePairAlertConfigs();
@@ -570,12 +668,12 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
 
   const hasOpenPosition = context ? hasOpenPairPosition(context) : false;
   const autoEntryThreshold = pairDiscountTriggerAmount(settings.autoEntryDiscount, settings.autoEntryDiscountMode, context?.maxRequiredBudget);
-  if (live && settings.autoEnter && hasOpenPosition && !settings.autoEntryFired) {
+  if (live && autoEnterEnabled && hasOpenPosition && !settings.autoEntryFired) {
     settings.autoEntryFired = true;
     settings.autoEntryFiredAt = Date.now();
     settings.autoEntryBlocked = false;
     savePairAlertConfigs();
-  } else if (live && settings.autoEnter && settings.autoEntryFired && !hasOpenPosition
+  } else if (live && autoEnterEnabled && settings.autoEntryFired && !hasOpenPosition
       && autoEntryThreshold > 0 && discount < autoEntryThreshold) {
     // Treat the threshold as one entry per discount cycle. Once the discount
     // falls back below the configured value, a later crossing can enter again.
@@ -586,7 +684,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
     savePairAlertConfigs();
   }
 
-  if (live && settings.autoEnter && !settings.autoEntryFired && !hasOpenPosition
+  if (live && autoEnterEnabled && !settings.autoEntryFired && !hasOpenPosition
       && Number(settings.autoEntryDiscount) > 0 && discount >= autoEntryThreshold) {
     const requiredCapital = (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize);
     const availableCapital = Math.max(0, paperAvailableBalance());
@@ -1338,9 +1436,13 @@ function renderPairs() {
     const alertKey = `${String(name).toUpperCase()}|${expiry}|${ce}|${pe}`;
     const encodedAlertKey = encodeURIComponent(alertKey);
     const encodedAlertLabel = encodeURIComponent(`${name} ${expiry} · ${ce} CE / ${pe} PE`);
-    const pairAlert = getPairAlertConfigs()[alertKey] || {};
+    const globalAutoEntry = getGlobalAutoEntryConfig();
+    const pairContext = { index: name, expiry, ce, pe, cp, pp, callLots, putLots, lotSize: lot, maxRequiredBudget };
+    const pairAlert = globalAutoEntry.configured && globalAutoEntry.enabled
+      ? applyGlobalAutoEntryToPair(alertKey, { callLots, putLots, lotSize: lot })
+      : (getPairAlertConfigs()[alertKey] || {});
     const alertLive = latestState?.enabled === true && latestState?.is_cached !== true;
-    evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, { index: name, expiry, ce, pe, cp, pp, callLots, putLots, lotSize: lot, maxRequiredBudget }, alertLive);
+    evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, pairContext, alertLive);
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -1449,7 +1551,7 @@ function renderPairs() {
           </button>
           <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.autoEnter || pairAlert.alarmEnabled ? 'is-active' : ''}"
             onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
-            title="${pairAlert.autoEntryBlocked ? `Auto-entry waiting: needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available ₹${formatMoney(pairAlert.autoEntryAvailable)}; budget ₹${formatMoney(pairAlert.autoEntryBudget)}` : 'Configure automatic paper entry and discount alarm'}">${pairAlert.autoEntryBlocked ? '⏳ Waiting funds' : '🔔 Pair alerts'}</button>
+            title="${pairAlert.autoEntryBlocked ? `Auto-entry waiting: needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available ₹${formatMoney(pairAlert.autoEntryAvailable)}; budget ₹${formatMoney(pairAlert.autoEntryBudget)}` : (globalAutoEntry.enabled ? 'Global auto-entry is on for recommended pairs' : 'Configure remembered auto-entry and pair discount alarm')}">${pairAlert.autoEntryBlocked ? '⏳ Waiting funds' : (globalAutoEntry.enabled ? '⚡ Auto-entry ON' : '🔔 Pair alerts')}</button>
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
