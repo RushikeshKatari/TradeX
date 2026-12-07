@@ -17,6 +17,38 @@ let workloadPollTimer = null;
 let currentFilterStrike = '';
 let currentLogLevel = 'all';
 let paperAccountBalance = 100000;
+let recommendedPairPricePeaks = {};
+let pairPricePeakSaveTimer = null;
+try { recommendedPairPricePeaks = JSON.parse(localStorage.getItem('tradex.recommendedPairPricePeaks') || '{}') || {}; } catch (_) {}
+
+function observeRecommendedPairPrices(key, callPrice, putPrice, callLots, putLots, lotSize, live) {
+  let peak = recommendedPairPricePeaks[key];
+  const hadLivePeak = !!peak;
+  if (!peak) peak = { call: callPrice, put: putPrice, updatedAt: Date.now() };
+  let changed = false;
+  if (live) {
+    if (callPrice > Number(peak.call || 0) || putPrice > Number(peak.put || 0) || !hadLivePeak) {
+      peak = { call: Math.max(callPrice, Number(peak.call) || 0), put: Math.max(putPrice, Number(peak.put) || 0), updatedAt: Date.now() };
+      recommendedPairPricePeaks[key] = peak;
+      changed = true;
+    }
+  }
+  if (changed && !pairPricePeakSaveTimer) {
+    pairPricePeakSaveTimer = setTimeout(() => {
+      const entries = Object.entries(recommendedPairPricePeaks)
+        .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+        .slice(0, 500);
+      recommendedPairPricePeaks = Object.fromEntries(entries);
+      localStorage.setItem('tradex.recommendedPairPricePeaks', JSON.stringify(recommendedPairPricePeaks));
+      pairPricePeakSaveTimer = null;
+    }, 500);
+  }
+  const discount = peak
+    ? Math.max(0, (Number(peak.call) - callPrice) * callLots * lotSize
+      + (Number(peak.put) - putPrice) * putLots * lotSize)
+    : 0;
+  return { discount, hasTrackedHigh: hadLivePeak || live };
+}
 
 // Toast Notification Engine
 function showToast(message, type = 'info') {
@@ -969,6 +1001,21 @@ function renderPairs() {
     const adjustedCost = callInvest + putInvest;
     const withinBudget = adjustedCost <= budget + 0.005 && adjustedCost <= availableFunds + 0.005;
     const encodedLotsKey = encodeURIComponent(lotSelection.key);
+    const pairPeakKey = `${name}|${expiry}|${ce}|${pe}`;
+    const pairPriceLive = latestState?.enabled === true && latestState?.is_cached !== true;
+    const pairDiscount = observeRecommendedPairPrices(pairPeakKey, cp, pp, callLots, putLots, lot, pairPriceLive);
+    let priceRangeHigh = Math.max(Number(ce), Number(pe));
+    let priceRangeLow = Math.min(Number(ce), Number(pe));
+    if (priceRangeHigh === priceRangeLow) {
+      const belowSpotStrike = availableStrikes.filter(strike => strike < spot).pop();
+      const aboveSpotStrike = availableStrikes.find(strike => strike > spot);
+      priceRangeLow = belowSpotStrike ?? (priceRangeLow - interval);
+      priceRangeHigh = aboveSpotStrike ?? (priceRangeHigh + interval);
+    }
+    const rangeWidth = Math.max(1, priceRangeHigh - priceRangeLow);
+    const markerPct = Math.max(0, Math.min(100, ((priceRangeHigh - spot) / rangeWidth) * 100));
+    const markerLabelPct = Math.max(9, Math.min(91, markerPct));
+    const discountValue = pairDiscount.hasTrackedHigh ? `₹${formatMoney(pairDiscount.discount)}` : '—';
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -1088,6 +1135,24 @@ function renderPairs() {
               style="padding: 3px 8px; font-size: 10px; font-weight: 700; border-color: rgba(124, 58, 237, 0.45); color: #c4b5fd; background: rgba(124, 58, 237, 0.12); border-radius: 5px; cursor: pointer; transition: all 0.15s ease;">
               📋 Copy PE
             </button>
+          </div>
+        </td>
+      </tr>
+    `);
+    out.push(`
+      <tr class="pair-live-price-row" data-pair-price-key="${esc(pairPeakKey)}">
+        <td colspan="5">
+          <div class="pair-live-price-band">
+            <div class="pair-price-band-labels"><span>Highest strike <strong>₹${formatMoney(priceRangeHigh)}</strong></span><span>Lowest strike <strong>₹${formatMoney(priceRangeLow)}</strong></span></div>
+            <div class="pair-price-band-track" aria-label="Underlying price moving between this pair's strike bounds">
+              <div class="pair-price-band-fill"></div>
+              <span class="pair-price-band-marker" style="left:${markerPct}%"></span>
+              <span class="pair-price-current-label" style="left:${markerLabelPct}%">▼ ₹${formatMoney(spot)} <small>current price</small></span>
+            </div>
+            <div class="pair-price-band-footer">
+              <span class="pair-price-band-live ${pairPriceLive ? 'is-live' : ''}">${pairPriceLive ? 'LIVE PRICE' : 'LAST PRICE'}</span>
+              <span class="pair-current-discount" title="Discount from the highest live CE and PE premiums observed for this pair, multiplied by the selected lots and lot size.">Current discount <strong>${discountValue}</strong></span>
+            </div>
           </div>
         </td>
       </tr>
@@ -1737,6 +1802,30 @@ const pnlFullChainCache = new Map();
 const pnlFullChainLoading = new Set();
 const PNL_CHAIN_RECENTER_COOLDOWN_MS = 60 * 60 * 1000;
 
+function updatePositionPnlExtremes(position, currentPnl) {
+  const current = Number(currentPnl);
+  if (!Number.isFinite(current)) {
+    return { changed: false, maxProfit: Number(position.max_profit_achieved) || 0, maxDrawdown: Number(position.max_drawdown) || 0 };
+  }
+  const previousProfit = Math.max(0, Number(position.max_profit_achieved) || 0);
+  const previousDrawdown = Math.max(0, Number(position.max_drawdown) || 0);
+  const maxProfit = Math.max(previousProfit, current, 0);
+  const maxDrawdown = Math.max(previousDrawdown, maxProfit - current, 0);
+  const changed = Math.abs(maxProfit - previousProfit) >= 0.005 || Math.abs(maxDrawdown - previousDrawdown) >= 0.005;
+  if (changed) {
+    position.max_profit_achieved = maxProfit;
+    position.max_drawdown = maxDrawdown;
+  }
+  return { changed, maxProfit, maxDrawdown };
+}
+
+function positionExtremesHtml(maxProfit, maxDrawdown) {
+  return `<div class="position-pnl-extremes" aria-label="Observed open-trade profit and drawdown">
+    <div title="Highest unrealized P&amp;L observed since this tracker started"><span>Max profit achieved</span><strong class="positive">+₹${formatMoney(Math.max(0, Number(maxProfit) || 0))}</strong></div>
+    <div title="Largest drop from a previous P&amp;L peak observed since this tracker started"><span>Max drawdown</span><strong class="negative">−₹${formatMoney(Math.max(0, Number(maxDrawdown) || 0))}</strong></div>
+  </div>`;
+}
+
 function pnlNumber(v) {
   const n = Number(String(v ?? '').replace(/[^0-9.-]/g, ''));
   return Number.isFinite(n) ? n : 0;
@@ -1991,6 +2080,8 @@ function renderStrategyPackPanel(p) {
 
   const overallPnl = packCurrentVal - packInvested;
   const overallPct = packInvested > 0 ? (overallPnl / packInvested * 100) : 0;
+  const pnlExtremes = updatePositionPnlExtremes(p, overallPnl);
+  const pnlExtremesHtml = positionExtremesHtml(pnlExtremes.maxProfit, pnlExtremes.maxDrawdown);
 
   // Maintain sparkline history
   if (!Array.isArray(p.history)) p.history = [];
@@ -2247,6 +2338,9 @@ function renderStrategyPackPanel(p) {
     invested: packInvested,
     currentVal: packCurrentVal,
     netPnl: overallPnl,
+    maxProfitAchieved: pnlExtremes.maxProfit,
+    maxDrawdown: pnlExtremes.maxDrawdown,
+    metricsChanged: pnlExtremes.changed,
     hit,
     html: `
       <div class="pnl-strategy-pack-panel ${hit ? 'target-hit' : ''}">
@@ -2306,6 +2400,7 @@ function renderStrategyPackPanel(p) {
             </div>
           </div>
         </div>
+        ${pnlExtremesHtml}
 
         <!-- 2-Column Split: Position legs | Right Live Option Chain Matrix -->
         <div class="pnl-pack-grid">
@@ -2406,6 +2501,12 @@ function renderPnl(force = true) {
     // If this position is a Multi-Leg Strategy Pack, render Complete Setup Panel!
     if (p.isPack || (p.legs && p.legs.length > 0) || Number(p.callStrike) > 0 || Number(p.putStrike) > 0) {
       const packRes = renderStrategyPackPanel(legacyPositionAsPack(p));
+      if (p.max_profit_achieved !== packRes.maxProfitAchieved || p.max_drawdown !== packRes.maxDrawdown) {
+        p.max_profit_achieved = packRes.maxProfitAchieved;
+        p.max_drawdown = packRes.maxDrawdown;
+        changed = true;
+      }
+      if (packRes.metricsChanged) changed = true;
       totalInvested += packRes.invested;
       totalUnrealizedPnl += packRes.netPnl;
       if (packRes.hit) targetsHitCount++;
@@ -2433,6 +2534,11 @@ function renderPnl(force = true) {
     const callPnl = hasCall ? ((callCurrentPrice - p.callEntry) * p.callLots * units) : 0;
     const putPnl = hasPut ? ((putCurrentPrice - p.putEntry) * p.putLots * units) : 0;
     const netPnl = callPnl + putPnl;
+    const pnlExtremes = ready
+      ? updatePositionPnlExtremes(p, netPnl)
+      : { changed: false, maxProfit: Number(p.max_profit_achieved) || 0, maxDrawdown: Number(p.max_drawdown) || 0 };
+    if (pnlExtremes.changed) changed = true;
+    const pnlExtremesHtml = positionExtremesHtml(pnlExtremes.maxProfit, pnlExtremes.maxDrawdown);
     if (ready) totalUnrealizedPnl += netPnl;
     if (ready) maybeTriggerSafeExit(p, netPnl);
 
@@ -2486,6 +2592,8 @@ function renderPnl(force = true) {
             <button class="btn btn-sm btn-outline" onclick="removePnlPosition(${p.id})">✕ Remove</button>
           </div>
         </div>
+
+        ${pnlExtremesHtml}
 
         ${ready ? `
           <!-- Prominent Current Value in Large Text with PnL Badge -->
@@ -2776,6 +2884,7 @@ function renderClosedTrades() {
       return `<article class="trade-history-card">
         <div class="trade-history-card-head"><div><span class="pnl-badge">${esc(pos.index || 'Trade')}</span><h3>${esc(pos.strategy || 'Options position')}</h3><p>${esc(pos.expiry || 'Latest expiry')}${trade.exit_reason ? ` · ${esc(trade.exit_reason)}` : ''}</p></div><div class="trade-history-result ${pnl >= 0 ? 'positive' : 'negative'}">${pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(pnl))}<small>Realized P&amp;L</small></div></div>
         <div class="trade-history-times"><div><span>Opened</span><strong>${esc(openedLabel)}</strong></div><div><span>Closed</span><strong>${esc(closedLabel)}</strong></div><div><span>Held</span><strong>${esc(durationLabel(openedAt, closedAt))}</strong></div></div>
+        ${positionExtremesHtml(pos.max_profit_achieved, pos.max_drawdown)}
         <div class="trade-history-legs">${legsText || '<span>No leg details saved</span>'}</div>
         <div class="trade-history-footer"><span>Paper trade · Local history</span><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete Trade</button></div>
       </article>`;
