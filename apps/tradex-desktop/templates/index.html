@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TradeX Pro · Options Chain &amp; Trading Terminal</title>
   <link rel="icon" type="image/png" href="/static/images/tradex-logo.png">
-  <link rel="stylesheet" href="/static/css/main.css?v=2.22">
+  <link rel="stylesheet" href="/static/css/main.css?v=2.48">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -823,17 +823,17 @@
   <div class="modal-backdrop" id="pairAlertModal" onclick="if(event.target===this)closePairAlertSettings()">
     <div class="modal-box pair-alert-modal">
       <div class="modal-header">
-        <div><div class="modal-title">Pair alerts</div><div id="pairAlertContract" class="form-hint">Auto-entry settings apply to all recommended pairs and are remembered until switched off.</div></div>
+        <div><div class="modal-title">Pair alerts</div><div id="pairAlertContract" class="form-hint">Auto-entry and discount alerts apply only to this pair.</div></div>
         <button class="modal-close" type="button" onclick="closePairAlertSettings()">✕</button>
       </div>
       <section class="pair-alert-section">
-        <label class="pair-alert-toggle"><input id="pairAutoEnterEnabled" type="checkbox" onchange="togglePairAutoEnterFields()"><span>Auto-enter recommended pairs</span></label>
-        <div class="form-hint">This is a shared setting remembered across reloads. Switch it off here to stop auto-entry for all recommended pairs.</div>
+        <label class="pair-alert-toggle"><input id="pairAutoEnterEnabled" type="checkbox" onchange="togglePairAutoEnterFields()"><span>Auto-enter this pair</span></label>
+        <div class="form-hint">This setting is saved for this pair only. Enable it separately on any other pair you want to trade automatically.</div>
         <div id="pairAutoEnterFields" class="pair-alert-fields" hidden>
           <div class="form-group"><label for="pairAutoTarget">Take profit</label><div class="pair-alert-value-row"><input id="pairAutoTarget" class="form-control" type="number" min="0" step="any" placeholder="Optional"><select id="pairAutoTargetMode" class="form-control" aria-label="Take profit mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div></div>
           <div class="form-group"><label for="pairAutoStop">Stop loss (₹ P&amp;L)</label><input id="pairAutoStop" class="form-control" type="number" min="0" step="any" placeholder="Optional"></div>
           <div class="form-group"><label for="pairAutoEntryDiscount">Auto-enter when discount reaches</label><div class="pair-alert-value-row"><input id="pairAutoEntryDiscount" class="form-control" type="number" min="0" step="any" placeholder="Enter threshold"><select id="pairAutoEntryDiscountMode" class="form-control" aria-label="Auto-entry discount mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div></div>
-          <div class="form-hint">This stays on for future recommendations until you switch it off. Each pair enters once per discount cycle. Discount is maximum observed requirement minus current requirement; percent uses maximum requirement as its base. Take-profit percent uses position entry capital. Paper balance and recommendation budget limits still apply.</div>
+          <div class="form-hint">This pair enters once per discount cycle. Current discount is maximum observed requirement minus current requirement; discount percent is current discount ÷ max discount × 100. Take-profit percent uses position entry capital. Paper balance and recommendation budget limits still apply.</div>
           <div id="pairAutoEntryStatus" class="form-hint pair-auto-entry-status" role="status"></div>
         </div>
       </section>
@@ -841,7 +841,7 @@
         <label class="pair-alert-toggle"><input id="pairDiscountAlarmEnabled" type="checkbox" onchange="togglePairDiscountFields()"><span>Discount alarm</span></label>
         <div id="pairDiscountFields" class="pair-alert-fields" hidden>
           <div class="form-group"><label for="pairDiscountThreshold">Alert when discount reaches</label><div class="pair-alert-value-row"><input id="pairDiscountThreshold" class="form-control" type="number" min="0" step="any" placeholder="Enter threshold"><select id="pairDiscountThresholdMode" class="form-control" aria-label="Discount alert mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div></div>
-          <div class="form-hint">Percent thresholds use the maximum observed capital requirement for the selected lots as their base.</div>
+          <div class="form-hint">Percent thresholds use current discount ÷ max discount × 100 for the selected lots.</div>
         </div>
       </section>
       <div id="pairAlertError" class="form-error"></div>
@@ -869,7 +869,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.41"></script>
+  <script src="/static/js/app.js?v=2.48"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

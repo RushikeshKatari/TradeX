@@ -841,11 +841,13 @@ table.data-table tbody tr.atm-row {
 .pair-live-price-band { position:relative; padding:8px 6px 3px; }
 .pair-price-band-labels,.pair-price-band-footer { display:flex; justify-content:space-between; align-items:center; gap:10px; color:var(--text-dim); font-size:10px; }
 .pair-price-band-labels strong { color:var(--text-main); font:700 10px 'JetBrains Mono',monospace; }
-.pair-price-band-track { position:relative; height:5px; margin:18px 7px 23px; border-radius:999px; background:linear-gradient(90deg,rgba(251,191,36,.9),rgba(56,189,248,.72)); box-shadow:inset 0 1px 2px rgba(0,0,0,.35); }
+.pair-price-band-track { position:relative; height:5px; margin:18px 7px 29px; border-radius:999px; background:linear-gradient(90deg,rgba(251,191,36,.9),rgba(56,189,248,.72)); box-shadow:inset 0 1px 2px rgba(0,0,0,.35); }
 .pair-price-band-fill { position:absolute; inset:0; border-radius:inherit; background:linear-gradient(90deg,#fbbf24,#38bdf8); opacity:.8; }
 .pair-price-band-marker { position:absolute; top:50%; width:15px; height:15px; border:3px solid #f8fafc; border-radius:50%; background:#f59e0b; box-shadow:0 0 0 3px rgba(245,158,11,.24),0 0 13px rgba(251,191,36,.75); transform:translate(-50%,-50%); transition:left .65s cubic-bezier(.2,.8,.2,1); }
 .pair-price-current-label { position:absolute; top:-23px; color:#fcd34d; font:800 10px 'JetBrains Mono',monospace; white-space:nowrap; transform:translateX(-50%); transition:left .65s cubic-bezier(.2,.8,.2,1); }
 .pair-price-current-label small { color:var(--text-muted); font:600 9px var(--font-sans); }
+.pair-price-discount-label { position:absolute; top:11px; color:#fbbf24; font:800 10px 'JetBrains Mono',monospace; white-space:nowrap; transform:translateX(-50%); transition:left .65s cubic-bezier(.2,.8,.2,1); }
+.pair-price-discount-label small { color:var(--text-muted); font:600 9px var(--font-sans); }
 .pair-price-band-live { color:var(--text-dim); font-size:9px; font-weight:800; letter-spacing:.04em; }
 .pair-price-band-live.is-live { color:#34d399; }
 .pair-current-discount { color:var(--text-muted); font-size:10px; }
