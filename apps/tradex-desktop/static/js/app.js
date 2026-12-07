@@ -93,6 +93,18 @@ function formatMoney(num) {
   return isNaN(n) ? '0.00' : n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function snapshotUnderlyingSpot(index) {
+  const key = String(index || '').toUpperCase();
+  const quote = latestState?.underlying_prices?.[index] ?? latestState?.underlying_prices?.[key];
+  const details = latestState?.underlying_details?.[index] ?? latestState?.underlying_details?.[key];
+  const quoteValue = typeof quote === 'object' && quote !== null
+    ? (quote.price ?? quote.ltp ?? quote.value)
+    : quote;
+  const raw = quoteValue ?? details?.price ?? details?.ltp;
+  const spot = Number(raw);
+  return Number.isFinite(spot) && spot > 0 ? spot : 0;
+}
+
 // ==========================================================================
 // Initialization & Navigation
 // ==========================================================================
@@ -1772,11 +1784,12 @@ function submitQuickTradeToPnl() {
   const lots = Math.floor(Number(document.getElementById('quickTradeLots').value));
   const investment = entryPrice * lots * selection.lotSize;
   if (!(entryPrice > 0) || !(lots > 0) || investment > paperAvailableBalance() + 0.005) return updateQuickTradeEstimate();
+  const entrySpot = snapshotUnderlyingSpot(selection.index);
   const position = {
     id: Date.now() + Math.floor(Math.random() * 1000), opened_at: new Date().toISOString(),
     index: selection.index, expiry: selection.expiry, isPack: true,
     strategy: `Quick ${selection.side} Entry`, lot_size: selection.lotSize,
-    spot: Number(latestState?.underlying_prices?.[selection.index]) || 0, target: 0, alerted: false, history: [],
+    spot: entrySpot, entry_spot: entrySpot, target: 0, alerted: false, history: [],
     legs: [{ key: selection.side, label: selection.side === 'CE' ? 'Call' : 'Put', strike: selection.strike,
       type: selection.side, moneyness: 'QUICK ENTRY', entryPrice, lots, invested: investment, groww_url: selection.chartUrl }]
   };
@@ -2044,6 +2057,7 @@ function copyPositionSymbols(id) {
 function renderStrategyPackPanel(p) {
   const lotSize = pnlLotSize(p);
   const liveSpot = pnlLiveSpot(p);
+  const entrySpot = Number(p.entry_spot ?? p.spot) || 0;
   let packInvested = 0;
   let packCurrentVal = 0;
   let totalLots = 0;
@@ -2353,6 +2367,7 @@ function renderStrategyPackPanel(p) {
               <span>Expiry: <strong style="color: #fbbf24;">${esc(p.expiry || 'Latest')}</strong></span>
               <span>·</span>
               <span title="${spotIsLive ? 'Live underlying quote' : 'Last known underlying quote'}">Spot: <strong style="color: #fff;">₹${liveSpot ? spotFormatted : '—'}</strong>${liveSpot ? `<strong style="color:${spotDayChange >= 0 ? '#10b981' : '#f43f5e'};"> | ${spotChangeLabel}</strong>` : ''}<small style="color:${spotIsLive ? '#10b981' : '#fbbf24'};font-weight:700;">${spotIsLive ? ' LIVE' : (liveSpot ? ' LAST' : ' OFFLINE')}</small></span>
+              <span title="Underlying price saved when this position was added">Entry spot: <strong style="color:#f8fafc;">${entrySpot > 0 ? `₹${formatMoney(entrySpot)}` : '—'}</strong></span>
               <span>·</span>
               <span>ATM: <strong style="color: #fbbf24;">${liveAtmStrike || '—'}</strong></span>
               <span>·</span>
@@ -2584,6 +2599,7 @@ function renderPnl(force = true) {
             </div>
             <div style="font-weight: 700; font-size: 15px; margin-top: 4px;">${esc(p.expiry || 'Latest Expiry')}</div>
             <div style="font-size: 11px; color: var(--text-dim);">Lot: ${units} units</div>
+            <div style="font-size: 11px; color: var(--text-muted);">Entry spot: <strong style="color:var(--text-main);">${Number(p.entry_spot ?? p.spot) > 0 ? `₹${formatMoney(p.entry_spot ?? p.spot)}` : '—'}</strong></div>
           </div>
           <div style="display:flex; gap:6px;">
             <button class="btn btn-sm btn-outline" onclick="openEditPnlPosition(${p.id})">✎ Edit</button>
@@ -2872,6 +2888,7 @@ function renderClosedTrades() {
       const closedAt = trade.closed_at || '';
       const openedLabel = openedAt ? new Date(openedAt).toLocaleString() : '—';
       const closedLabel = closedAt ? new Date(closedAt).toLocaleString() : '—';
+      const entrySpot = Number(pos.entry_spot ?? pos.spot) || 0;
       const legsText = legs.map(leg => {
         const units = Number(leg.lotSize || pos.lot_size || pos.units) || 1;
         const lots = Number(leg.lots) || 1;
@@ -2884,6 +2901,7 @@ function renderClosedTrades() {
       return `<article class="trade-history-card">
         <div class="trade-history-card-head"><div><span class="pnl-badge">${esc(pos.index || 'Trade')}</span><h3>${esc(pos.strategy || 'Options position')}</h3><p>${esc(pos.expiry || 'Latest expiry')}${trade.exit_reason ? ` · ${esc(trade.exit_reason)}` : ''}</p></div><div class="trade-history-result ${pnl >= 0 ? 'positive' : 'negative'}">${pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(pnl))}<small>Realized P&amp;L</small></div></div>
         <div class="trade-history-times"><div><span>Opened</span><strong>${esc(openedLabel)}</strong></div><div><span>Closed</span><strong>${esc(closedLabel)}</strong></div><div><span>Held</span><strong>${esc(durationLabel(openedAt, closedAt))}</strong></div></div>
+        <div class="trade-history-entry-spot">Entry spot <strong>${entrySpot > 0 ? `₹${formatMoney(entrySpot)}` : '—'}</strong></div>
         ${positionExtremesHtml(pos.max_profit_achieved, pos.max_drawdown)}
         <div class="trade-history-legs">${legsText || '<span>No leg details saved</span>'}</div>
         <div class="trade-history-footer"><span>Paper trade · Local history</span><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete Trade</button></div>
@@ -3065,6 +3083,7 @@ function populatePnlExpiries() {
 
 function savePnlPosition() {
   const val = id => document.getElementById(id).value.trim();
+  const entrySpot = snapshotUnderlyingSpot(val('pnlIndex'));
   const item = {
     id: Date.now(),
     index: val('pnlIndex'),
@@ -3072,6 +3091,8 @@ function savePnlPosition() {
     isPack: true,
     strategy: 'Manual Options Position',
     lot_size: pnlLotSize({ index: val('pnlIndex') }),
+    spot: entrySpot,
+    entry_spot: entrySpot,
     callStrike: Number(val('pnlCallStrike')),
     callEntry: Number(val('pnlCallEntry')),
     callLots: Number(val('pnlCallLots')),
@@ -3114,6 +3135,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   const indexConfig = (cfg.indices || []).find(item => String(item.name).toUpperCase() === index.toUpperCase()) || { name: index };
   const callRow = rows.find(row => String(row.index).toUpperCase() === index.toUpperCase() && Number(row.strike) === Number(callStrike) && (!expiry || String(row.expiry) === expiry));
   const putRow = rows.find(row => String(row.index).toUpperCase() === index.toUpperCase() && Number(row.strike) === Number(putStrike) && (!expiry || String(row.expiry) === expiry));
+  const entrySpot = snapshotUnderlyingSpot(index);
   const position = {
     id: Date.now() + Math.floor(Math.random() * 1000),
     opened_at: new Date().toISOString(),
@@ -3122,7 +3144,8 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
     expiry,
     strategy: 'Affordable Symmetric Pair',
     lot_size: Number(lotSize),
-    spot: Number(latestState?.underlying_prices?.[index]) || 0,
+    spot: entrySpot,
+    entry_spot: entrySpot,
     atm_strike: 0,
     target: 0,
     alerted: false,

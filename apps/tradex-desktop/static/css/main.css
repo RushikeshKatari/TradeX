@@ -905,6 +905,8 @@ table.data-table tbody tr.atm-row {
 .trade-history-times div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .trade-history-times span { color: var(--text-dim); font-size: 10px; text-transform: uppercase; font-weight: 700; }
 .trade-history-times strong { color: var(--text-main); font-size: 11px; }
+.trade-history-entry-spot { display:flex; justify-content:space-between; align-items:center; margin:-3px 0 12px; padding:8px 10px; border-radius:7px; background:rgba(15,23,42,.48); color:var(--text-dim); font-size:10px; font-weight:700; text-transform:uppercase; }
+.trade-history-entry-spot strong { color:var(--text-main); font:800 12px 'JetBrains Mono',monospace; }
 .trade-history-legs { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
 .trade-history-leg { padding: 10px; border: 1px solid var(--border-card); border-radius: 8px; background: rgba(5,11,22,.42); }
 .trade-history-leg > div { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
