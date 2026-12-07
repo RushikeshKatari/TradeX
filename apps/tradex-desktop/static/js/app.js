@@ -17,6 +17,8 @@ let workloadPollTimer = null;
 let currentFilterStrike = '';
 let currentLogLevel = 'all';
 let paperAccountBalance = 100000;
+let pairRequirementHistory = null;
+let pairRequirementHistorySaveTimer = null;
 
 // Toast Notification Engine
 function showToast(message, type = 'info') {
@@ -330,6 +332,40 @@ function setPairBudgetCustom(input) {
 
 function pairLotStorageKey(index, expiry, callStrike, putStrike) {
   return `tradex.pairLots.${String(index).toUpperCase()}.${expiry}.${callStrike}.${putStrike}`;
+}
+
+function observePairRequirement(key, currentRequirement) {
+  if (!pairRequirementHistory) {
+    try { pairRequirementHistory = JSON.parse(localStorage.getItem('tradex.pairRequirementHistory') || '{}') || {}; }
+    catch (_) { pairRequirementHistory = {}; }
+  }
+
+  const current = Math.max(0, Number(currentRequirement) || 0);
+  const previous = pairRequirementHistory[key];
+  const observation = {
+    max: previous ? Math.max(Number(previous.max) || 0, current) : current,
+    least: previous ? Math.min(Number(previous.least) || current, current) : current,
+    current,
+    updatedAt: Date.now()
+  };
+  const changed = !previous
+    || Math.abs(observation.max - Number(previous.max || 0)) >= 0.005
+    || Math.abs(observation.least - Number(previous.least || 0)) >= 0.005
+    || Math.abs(observation.current - Number(previous.current || 0)) >= 0.005;
+  if (changed) {
+    pairRequirementHistory[key] = observation;
+    if (!pairRequirementHistorySaveTimer) {
+      pairRequirementHistorySaveTimer = setTimeout(() => {
+        const entries = Object.entries(pairRequirementHistory)
+          .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+          .slice(0, 1000);
+        pairRequirementHistory = Object.fromEntries(entries);
+        try { localStorage.setItem('tradex.pairRequirementHistory', JSON.stringify(pairRequirementHistory)); } catch (_) {}
+        pairRequirementHistorySaveTimer = null;
+      }, 300);
+    }
+  }
+  return observation;
 }
 
 function getPairLotSelection(index, expiry, callStrike, putStrike, recommendedCallLots, recommendedPutLots) {
@@ -981,9 +1017,11 @@ function renderPairs() {
     const adjustedCost = callInvest + putInvest;
     const withinBudget = adjustedCost <= budget + 0.005 && adjustedCost <= availableFunds + 0.005;
     const encodedLotsKey = encodeURIComponent(lotSelection.key);
-    const maxRequiredBudget = (Number(best.cl) * cp + Number(best.pl) * pp) * lot;
-    const leastRequiredBudget = (cp + pp) * lot;
     const currentRequiredBudget = adjustedCost;
+    const requirementHistoryKey = `${String(name).toUpperCase()}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lot}`;
+    const requirementHistory = observePairRequirement(requirementHistoryKey, currentRequiredBudget);
+    const maxRequiredBudget = requirementHistory.max;
+    const leastRequiredBudget = requirementHistory.least;
     const discount = maxRequiredBudget - currentRequiredBudget;
     const budgetRange = maxRequiredBudget - leastRequiredBudget;
     const markerPct = budgetRange > 0
@@ -1126,7 +1164,7 @@ function renderPairs() {
             </div>
             <div class="pair-price-band-footer">
               <span class="pair-price-band-live">CURRENT LOTS · ${callLots}:${putLots}</span>
-              <span class="pair-current-discount" title="Current discount = maximum required budget − current required budget.">Current discount <strong>${discountValue}</strong></span>
+              <span class="pair-current-discount" title="For these selected lots, max and least are the highest and lowest observed capital requirements at current premiums. Discount = max requirement − current requirement.">Current discount <strong>${discountValue}</strong></span>
             </div>
           </div>
         </td>
@@ -1784,13 +1822,15 @@ function updatePositionPnlExtremes(position, currentPnl) {
     return { changed: false, maxProfit: Number(position.max_profit_achieved) || 0, maxDrawdown: Number(position.max_drawdown) || 0 };
   }
   const previousProfit = Math.max(0, Number(position.max_profit_achieved) || 0);
-  const previousDrawdown = Math.max(0, Number(position.max_drawdown) || 0);
+  const hasLossMetric = position.max_drawdown_definition === 'max-loss';
+  const previousDrawdown = hasLossMetric ? Math.max(0, Number(position.max_drawdown) || 0) : 0;
   const maxProfit = Math.max(previousProfit, current, 0);
-  const maxDrawdown = Math.max(previousDrawdown, maxProfit - current, 0);
-  const changed = Math.abs(maxProfit - previousProfit) >= 0.005 || Math.abs(maxDrawdown - previousDrawdown) >= 0.005;
+  const maxDrawdown = Math.max(previousDrawdown, -current, 0);
+  const changed = !hasLossMetric || Math.abs(maxProfit - previousProfit) >= 0.005 || Math.abs(maxDrawdown - previousDrawdown) >= 0.005;
   if (changed) {
     position.max_profit_achieved = maxProfit;
     position.max_drawdown = maxDrawdown;
+    position.max_drawdown_definition = 'max-loss';
   }
   return { changed, maxProfit, maxDrawdown };
 }
@@ -1798,7 +1838,7 @@ function updatePositionPnlExtremes(position, currentPnl) {
 function positionExtremesHtml(maxProfit, maxDrawdown) {
   return `<div class="position-pnl-extremes" aria-label="Observed open-trade profit and drawdown">
     <div title="Highest unrealized P&amp;L observed since this tracker started"><span>Max profit achieved</span><strong class="positive">+₹${formatMoney(Math.max(0, Number(maxProfit) || 0))}</strong></div>
-    <div title="Largest drop from a previous P&amp;L peak observed since this tracker started"><span>Max drawdown</span><strong class="negative">−₹${formatMoney(Math.max(0, Number(maxDrawdown) || 0))}</strong></div>
+    <div title="Largest unrealized loss observed since this tracker started"><span>Max drawdown</span><strong class="negative">−₹${formatMoney(Math.max(0, Number(maxDrawdown) || 0))}</strong></div>
   </div>`;
 }
 
