@@ -403,9 +403,14 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
   document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? '';
   document.getElementById('pairAutoTarget').value = settings.targetProfit ?? '';
   document.getElementById('pairAutoStop').value = settings.stopLoss ?? '';
+  const hasOpenPosition = activePairAlertContext && hasOpenPairPosition(activePairAlertContext);
   document.getElementById('pairAutoEntryStatus').textContent = settings.autoEntryBlocked
     ? `Discount reached. Needs ₹${formatMoney(settings.autoEntryRequired)}; available ₹${formatMoney(settings.autoEntryAvailable)}; budget ₹${formatMoney(settings.autoEntryBudget)}. Auto-entry will retry when funds are sufficient.`
-    : '';
+    : (settings.autoEnter && settings.autoEntryFired)
+      ? (hasOpenPosition
+        ? 'This pair already has an open position. Auto-entry will not duplicate it; it rearms after the discount falls below your threshold.'
+        : 'Auto-entry already triggered for this discount cycle. It rearms after the discount falls below your threshold.')
+      : '';
   document.getElementById('pairDiscountAlarmEnabled').checked = settings.alarmEnabled === true;
   document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? '';
   document.getElementById('pairAlertError').textContent = '';
@@ -519,6 +524,21 @@ function evaluateConfiguredPairAlerts(state) {
   }
 }
 
+function hasOpenPairPosition(context) {
+  const wantedIndex = String(context?.index || '').toUpperCase();
+  const wantedExpiry = String(context?.expiry || '');
+  const wantedCe = Number(context?.ce);
+  const wantedPe = Number(context?.pe);
+  if (!wantedIndex || !(wantedCe > 0 && wantedPe > 0)) return false;
+  return pnlPositions.some(position => {
+    if (String(position.index || '').toUpperCase() !== wantedIndex
+        || String(position.expiry || '') !== wantedExpiry) return false;
+    const legs = Array.isArray(position.legs) ? position.legs : [];
+    return legs.some(leg => String(leg.type || '').toUpperCase() === 'CE' && Number(leg.strike) === wantedCe)
+      && legs.some(leg => String(leg.type || '').toUpperCase() === 'PE' && Number(leg.strike) === wantedPe);
+  });
+}
+
 function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
@@ -531,7 +551,25 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
     savePairAlertConfigs();
   }
 
-  if (live && settings.autoEnter && !settings.autoEntryFired
+  const hasOpenPosition = context ? hasOpenPairPosition(context) : false;
+  const autoEntryThreshold = Number(settings.autoEntryDiscount);
+  if (live && settings.autoEnter && hasOpenPosition && !settings.autoEntryFired) {
+    settings.autoEntryFired = true;
+    settings.autoEntryFiredAt = Date.now();
+    settings.autoEntryBlocked = false;
+    savePairAlertConfigs();
+  } else if (live && settings.autoEnter && settings.autoEntryFired && !hasOpenPosition
+      && autoEntryThreshold > 0 && discount < autoEntryThreshold) {
+    // Treat the threshold as one entry per discount cycle. Once the discount
+    // falls back below the configured value, a later crossing can enter again.
+    settings.autoEntryFired = false;
+    settings.autoEntryFiredAt = 0;
+    settings.autoEntryBlocked = false;
+    settings.autoEntryBlockNotified = false;
+    savePairAlertConfigs();
+  }
+
+  if (live && settings.autoEnter && !settings.autoEntryFired && !hasOpenPosition
       && Number(settings.autoEntryDiscount) > 0 && discount >= Number(settings.autoEntryDiscount)) {
     const requiredCapital = (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize);
     const availableCapital = Math.max(0, paperAvailableBalance());
