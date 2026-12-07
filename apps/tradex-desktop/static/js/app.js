@@ -2004,12 +2004,14 @@ function pnlLotSize(position) {
     || (String(position.index).toUpperCase() === 'SENSEX' ? 20 : 65);
 }
 
-function pnlLiveSpot(position) {
+function pnlLiveSpot(position, allowFallback = true) {
   const name = String(position.index || '').toUpperCase();
   const prices = latestState?.underlying_prices || {};
   const details = latestState?.underlying_details || {};
-  const price = prices[position.index] ?? prices[name] ?? details[position.index]?.price ?? details[name]?.price;
-  return pnlNumber(price) || Number(position.spot) || 0;
+  const quote = prices[position.index] ?? prices[name] ?? details[position.index] ?? details[name];
+  const price = quote && typeof quote === 'object' ? (quote.price ?? quote.ltp ?? quote.value) : quote;
+  const liveSpot = pnlNumber(price);
+  return liveSpot > 0 ? liveSpot : (allowFallback ? Number(position.spot) || 0 : 0);
 }
 
 function pnlAtmStrike(position, rows) {
@@ -2892,6 +2894,7 @@ function renderClosedTrades() {
       const openedLabel = openedAt ? new Date(openedAt).toLocaleString() : '—';
       const closedLabel = closedAt ? new Date(closedAt).toLocaleString() : '—';
       const entrySpot = Number(pos.entry_spot ?? pos.spot) || 0;
+      const exitSpot = Number(trade.exit_spot ?? pos.exit_spot) || 0;
       const legsText = legs.map(leg => {
         const units = Number(leg.lotSize || pos.lot_size || pos.units) || 1;
         const lots = Number(leg.lots) || 1;
@@ -2904,7 +2907,7 @@ function renderClosedTrades() {
       return `<article class="trade-history-card">
         <div class="trade-history-card-head"><div><span class="pnl-badge">${esc(pos.index || 'Trade')}</span><h3>${esc(pos.strategy || 'Options position')}</h3><p>${esc(pos.expiry || 'Latest expiry')}${trade.exit_reason ? ` · ${esc(trade.exit_reason)}` : ''}</p></div><div class="trade-history-result ${pnl >= 0 ? 'positive' : 'negative'}">${pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(pnl))}<small>Realized P&amp;L</small></div></div>
         <div class="trade-history-times"><div><span>Opened</span><strong>${esc(openedLabel)}</strong></div><div><span>Closed</span><strong>${esc(closedLabel)}</strong></div><div><span>Held</span><strong>${esc(durationLabel(openedAt, closedAt))}</strong></div></div>
-        <div class="trade-history-entry-spot">Entry spot <strong>${entrySpot > 0 ? `₹${formatMoney(entrySpot)}` : '—'}</strong></div>
+        <div class="trade-history-entry-spot"><span>Entry spot <strong>${entrySpot > 0 ? `₹${formatMoney(entrySpot)}` : '—'}</strong></span><span>Exit spot <strong>${exitSpot > 0 ? `₹${formatMoney(exitSpot)}` : '—'}</strong></span></div>
         ${positionExtremesHtml(pos.max_profit_achieved, pos.max_drawdown)}
         <div class="trade-history-legs">${legsText || '<span>No leg details saved</span>'}</div>
         <div class="trade-history-footer"><span>Paper trade · Local history</span><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete Trade</button></div>
@@ -2980,12 +2983,16 @@ async function exitPnlPosition(id, options = {}) {
     return { ...leg, entry_price: leg.entry, exit_price: exitPrice, price_source: quote?.source || 'Entry price fallback', pnl: (exitPrice - leg.entry) * leg.lots * leg.lotSize };
   });
   const realizedPnl = exitLegs.reduce((total, leg) => total + leg.pnl, 0);
+  const exitSpot = pnlLiveSpot(position, false);
+  const positionSnapshot = JSON.parse(JSON.stringify(position));
+  if (exitSpot > 0) positionSnapshot.exit_spot = exitSpot;
   safeExitBusyPositions.add(positionKey);
   try {
     const result = await api('/api/trades/closed', {
       position_id: String(position.id),
       opened_at: position.opened_at,
-      position: JSON.parse(JSON.stringify(position)),
+      position: positionSnapshot,
+      exit_spot: exitSpot > 0 ? exitSpot : null,
       exit_legs: exitLegs,
       realized_pnl: realizedPnl,
       exit_reason: options.reason || 'Manual exit'
