@@ -981,7 +981,7 @@ function renderPairs() {
     const adjustedCost = callInvest + putInvest;
     const withinBudget = adjustedCost <= budget + 0.005 && adjustedCost <= availableFunds + 0.005;
     const encodedLotsKey = encodeURIComponent(lotSelection.key);
-    const maxRequiredBudget = Math.max(0, budget);
+    const maxRequiredBudget = (Number(best.cl) * cp + Number(best.pl) * pp) * lot;
     const leastRequiredBudget = (cp + pp) * lot;
     const currentRequiredBudget = adjustedCost;
     const discount = maxRequiredBudget - currentRequiredBudget;
@@ -1118,7 +1118,7 @@ function renderPairs() {
       <tr class="pair-live-price-row">
         <td colspan="5">
           <div class="pair-live-price-band">
-            <div class="pair-price-band-labels"><span>Max budget requirement <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
+            <div class="pair-price-band-labels"><span>Max requirement <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
             <div class="pair-price-band-track" aria-label="Current required budget compared with maximum and least requirements">
               <div class="pair-price-band-fill"></div>
               <span class="pair-price-band-marker" style="left:${markerPct}%"></span>
