@@ -307,15 +307,14 @@ function selectPairIndex(name) {
 function setBudgetPreset(amt) {
   const budgetInput = document.getElementById('pairBudget');
   if (budgetInput) {
-    const available = Math.max(0, paperAvailableBalance());
-    const selected = Math.min(amt, available);
+    const selected = Math.max(0, Number(amt) || 0);
     budgetInput.value = selected;
     budgetInput.dataset.userSet = 'true';
     const typedBudget = document.getElementById('pairBudgetNumber');
     if (typedBudget) { typedBudget.value = String(selected); typedBudget.dataset.userSet = 'true'; }
     localStorage.setItem('tradex.pairBudget', String(selected));
+    updateTerminalBalanceDisplay();
     renderPairs();
-    if (available < amt) showToast(`Budget set to available funds: ₹${formatMoney(available)}.`, 'info');
   }
 }
 
@@ -323,11 +322,15 @@ function setPairBudgetCustom(input) {
   if (!input || input.value === '') return;
   const requested = Number(input.value);
   if (!Number.isFinite(requested)) return;
-  const available = Math.max(0, paperAvailableBalance());
-  const selected = Math.min(Math.max(0, requested), available);
+  const selected = Math.min(100000000, Math.max(0, requested));
   const slider = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
-  if (slider) { slider.value = String(selected); slider.dataset.userSet = 'true'; }
+  const available = Math.max(0, paperAvailableBalance());
+  if (slider) {
+    slider.max = String(Math.max(100000, available, selected));
+    slider.value = String(selected);
+    slider.dataset.userSet = 'true';
+  }
   if (typedBudget) { typedBudget.value = String(selected); typedBudget.dataset.userSet = 'true'; }
   localStorage.setItem('tradex.pairBudget', String(selected));
   renderPairs();
@@ -401,7 +404,9 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
   document.getElementById('pairAlertContract').textContent = decodeURIComponent(encodedLabel || 'Configure alerts for this pair');
   document.getElementById('pairAutoEnterEnabled').checked = settings.autoEnter === true;
   document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? '';
+  document.getElementById('pairAutoEntryDiscountMode').value = settings.autoEntryDiscountMode === 'percent' ? 'percent' : 'amount';
   document.getElementById('pairAutoTarget').value = settings.targetProfit ?? '';
+  document.getElementById('pairAutoTargetMode').value = settings.targetProfitMode === 'percent' ? 'percent' : 'amount';
   document.getElementById('pairAutoStop').value = settings.stopLoss ?? '';
   const hasOpenPosition = activePairAlertContext && hasOpenPairPosition(activePairAlertContext);
   document.getElementById('pairAutoEntryStatus').textContent = settings.autoEntryBlocked
@@ -413,6 +418,7 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
       : '';
   document.getElementById('pairDiscountAlarmEnabled').checked = settings.alarmEnabled === true;
   document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? '';
+  document.getElementById('pairDiscountThresholdMode').value = settings.discountThresholdMode === 'percent' ? 'percent' : 'amount';
   document.getElementById('pairAlertError').textContent = '';
   togglePairAutoEnterFields();
   togglePairDiscountFields();
@@ -429,9 +435,12 @@ async function savePairAlertSettings() {
   const autoEnter = document.getElementById('pairAutoEnterEnabled').checked;
   const alarmEnabled = document.getElementById('pairDiscountAlarmEnabled').checked;
   const autoEntryDiscount = Number(document.getElementById('pairAutoEntryDiscount').value) || 0;
+  const autoEntryDiscountMode = document.getElementById('pairAutoEntryDiscountMode').value === 'percent' ? 'percent' : 'amount';
   const targetProfit = Number(document.getElementById('pairAutoTarget').value) || 0;
+  const targetProfitMode = document.getElementById('pairAutoTargetMode').value === 'percent' ? 'percent' : 'amount';
   const stopLoss = Number(document.getElementById('pairAutoStop').value) || 0;
   const discountThreshold = Number(document.getElementById('pairDiscountThreshold').value) || 0;
+  const discountThresholdMode = document.getElementById('pairDiscountThresholdMode').value === 'percent' ? 'percent' : 'amount';
   const error = document.getElementById('pairAlertError');
   if (!activePairAlertKey) return;
   if (autoEnter && autoEntryDiscount <= 0) {
@@ -458,10 +467,13 @@ async function savePairAlertSettings() {
     putLots: Number(context?.putLots) || Number(previous.putLots) || 1,
     lotSize: Number(context?.lotSize) || Number(previous.lotSize) || 1,
     autoEntryDiscount,
+    autoEntryDiscountMode,
     targetProfit,
+    targetProfitMode,
     stopLoss,
     alarmEnabled,
     discountThreshold,
+    discountThresholdMode,
     alarmFired: false,
     autoEntryFired: false,
     autoEntryFiredAt: 0,
@@ -520,8 +532,13 @@ function evaluateConfiguredPairAlerts(state) {
     const requirement = observePairRequirement(historyKey, currentRequired);
     const discount = requirement.max - currentRequired;
     evaluatePairAlerts(alertKey, discount, `${index} ${ce} CE / ${pe} PE`,
-      { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize }, true);
+      { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize, maxRequiredBudget: requirement.max }, true);
   }
+}
+
+function pairDiscountTriggerAmount(value, mode, maxRequirement) {
+  const threshold = Math.max(0, Number(value) || 0);
+  return mode === 'percent' ? Math.max(0, Number(maxRequirement) || 0) * threshold / 100 : threshold;
 }
 
 function hasOpenPairPosition(context) {
@@ -552,7 +569,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   }
 
   const hasOpenPosition = context ? hasOpenPairPosition(context) : false;
-  const autoEntryThreshold = Number(settings.autoEntryDiscount);
+  const autoEntryThreshold = pairDiscountTriggerAmount(settings.autoEntryDiscount, settings.autoEntryDiscountMode, context?.maxRequiredBudget);
   if (live && settings.autoEnter && hasOpenPosition && !settings.autoEntryFired) {
     settings.autoEntryFired = true;
     settings.autoEntryFiredAt = Date.now();
@@ -570,10 +587,10 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   }
 
   if (live && settings.autoEnter && !settings.autoEntryFired && !hasOpenPosition
-      && Number(settings.autoEntryDiscount) > 0 && discount >= Number(settings.autoEntryDiscount)) {
+      && Number(settings.autoEntryDiscount) > 0 && discount >= autoEntryThreshold) {
     const requiredCapital = (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize);
     const availableCapital = Math.max(0, paperAvailableBalance());
-    const selectedBudget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), availableCapital);
+    const selectedBudget = Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0);
     if (requiredCapital > availableCapital + 0.005 || requiredCapital > selectedBudget + 0.005) {
       settings.autoEntryBlocked = true;
       settings.autoEntryRequired = requiredCapital;
@@ -596,8 +613,11 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
       settings.autoEntryAvailable = availableCapital;
       settings.autoEntryBudget = selectedBudget;
       savePairAlertConfigs();
-      const safeExit = Number(settings.targetProfit) > 0 || Number(settings.stopLoss) > 0
-        ? { target_min: 0, target_max: Number(settings.targetProfit) || 0, stop_loss: Number(settings.stopLoss) || 0 }
+      const targetProfitAmount = settings.targetProfitMode === 'percent'
+        ? requiredCapital * (Number(settings.targetProfit) || 0) / 100
+        : Number(settings.targetProfit) || 0;
+      const safeExit = targetProfitAmount > 0 || Number(settings.stopLoss) > 0
+        ? { target_min: 0, target_max: targetProfitAmount, stop_loss: Number(settings.stopLoss) || 0 }
         : null;
       setTimeout(() => {
         const entered = addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
@@ -614,11 +634,15 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   }
 
   if (!settings.alarmEnabled || !(Number(settings.discountThreshold) > 0)) return;
-  const reached = live && discount >= Number(settings.discountThreshold);
+  const alarmThreshold = pairDiscountTriggerAmount(settings.discountThreshold, settings.discountThresholdMode, context?.maxRequiredBudget);
+  const reached = live && discount >= alarmThreshold;
   if (reached && !settings.alarmFired) {
     settings.alarmFired = true;
     savePairAlertConfigs();
-    const message = `${label}: discount ₹${formatMoney(discount)} reached your ₹${formatMoney(settings.discountThreshold)} alert.`;
+    const configuredThreshold = settings.discountThresholdMode === 'percent'
+      ? `${Number(settings.discountThreshold)}% (₹${formatMoney(alarmThreshold)})`
+      : `₹${formatMoney(settings.discountThreshold)}`;
+    const message = `${label}: discount ₹${formatMoney(discount)} reached your ${configuredThreshold} alert.`;
     showToast(`🔔 ${message}`, 'success');
     if (entryAlertSoundReady && !entryAlertMuted) playMidpointAlertSound();
     if ('Notification' in window && Notification.permission === 'granted') new Notification('TradeX pair discount alert', { body: message });
@@ -688,19 +712,25 @@ function updateTerminalBalanceDisplay() {
   const budgetInput = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
   const availableFunds = Math.max(0, available);
+  let recommendationBudget = Number(budgetInput?.value);
+  if (!Number.isFinite(recommendationBudget) || recommendationBudget < 0) recommendationBudget = availableFunds;
   if (budgetInput) {
-    if (budgetInput.dataset.userSet !== 'true') budgetInput.value = String(Math.floor(availableFunds));
-    budgetInput.max = String(Math.max(1, availableFunds));
-    budgetInput.disabled = availableFunds <= 0;
-    if (Number(budgetInput.value) > availableFunds) budgetInput.value = String(Math.floor(availableFunds));
+    if (budgetInput.dataset.userSet !== 'true') {
+      recommendationBudget = Math.floor(availableFunds);
+      budgetInput.value = String(recommendationBudget);
+    }
+    budgetInput.max = String(Math.max(1, 100000000, availableFunds, recommendationBudget));
+    budgetInput.disabled = false;
   }
   if (typedBudget) {
     if (typedBudget.dataset.userSet !== 'true') typedBudget.value = String(Math.floor(availableFunds));
-    typedBudget.max = String(availableFunds);
-    if (Number(typedBudget.value) > availableFunds) typedBudget.value = String(Math.floor(availableFunds));
-    typedBudget.disabled = availableFunds <= 0;
+    typedBudget.max = '100000000';
+    typedBudget.disabled = false;
   }
-  if (budgetInput && typedBudget) budgetInput.value = typedBudget.value;
+  if (budgetInput) {
+    if (typedBudget) budgetInput.value = typedBudget.value;
+    budgetInput.max = String(Math.max(100000, availableFunds, Number(budgetInput.value) || 0));
+  }
   const budgetMaximum = document.getElementById('pairBudgetMaximum');
   if (budgetMaximum) budgetMaximum.textContent = formatMoney(availableFunds);
 }
@@ -1103,7 +1133,8 @@ function renderPairs() {
   const indexRows = rows.filter(x => x.index === name && (!expiry || String(x.expiry) === String(expiry)));
   const availableStrikes = Array.from(new Set(indexRows.map(r => Number(r.strike)).filter(n => n > 0))).sort((a, b) => a - b);
   const availableFunds = Math.max(0, paperAvailableBalance());
-  const budget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), availableFunds);
+  const enteredBudget = Number(document.getElementById('pairBudget')?.value);
+  const budget = Number.isFinite(enteredBudget) ? Math.max(0, enteredBudget) : availableFunds;
   if (isCommodity && availableStrikes.length > 1) {
     const counts = new Map();
     for (let i = 1; i < availableStrikes.length; i++) {
@@ -1289,6 +1320,8 @@ function renderPairs() {
     const putInvest = putLots * pp * lot;
     const adjustedCost = callInvest + putInvest;
     const withinBudget = adjustedCost <= budget + 0.005 && adjustedCost <= availableFunds + 0.005;
+    const withinRecommendationBudget = adjustedCost <= budget + 0.005;
+    const withinAvailableFunds = adjustedCost <= availableFunds + 0.005;
     const encodedLotsKey = encodeURIComponent(lotSelection.key);
     const currentRequiredBudget = adjustedCost;
     const requirementHistoryKey = `${String(name).toUpperCase()}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lot}`;
@@ -1307,7 +1340,7 @@ function renderPairs() {
     const encodedAlertLabel = encodeURIComponent(`${name} ${expiry} · ${ce} CE / ${pe} PE`);
     const pairAlert = getPairAlertConfigs()[alertKey] || {};
     const alertLive = latestState?.enabled === true && latestState?.is_cached !== true;
-    evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, { index: name, expiry, ce, pe, cp, pp, callLots, putLots, lotSize: lot }, alertLive);
+    evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, { index: name, expiry, ce, pe, cp, pp, callLots, putLots, lotSize: lot, maxRequiredBudget }, alertLive);
 
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
@@ -1397,7 +1430,7 @@ function renderPairs() {
         <!-- 4. Total Capital -->
         <td onmouseenter="event.stopPropagation(); highlightChainStrikes(${ce}, ${pe})">
           <div style="font-weight: 800; font-size: 16px; color: ${withinBudget ? 'var(--primary)' : 'var(--danger)'}; margin-bottom: 4px; font-family: 'JetBrains Mono', monospace;">₹${formatMoney(adjustedCost)}</div>
-          <div style="font-size: 11px; color: ${withinBudget ? 'var(--text-muted)' : 'var(--danger)'};">${budget > 0 ? Math.round((adjustedCost / budget) * 100) : '—'}% of budget${withinBudget ? '' : ' · over limit'}</div>
+          <div style="font-size: 11px; color: ${withinBudget ? 'var(--text-muted)' : 'var(--danger)'};">${budget > 0 ? Math.round((adjustedCost / budget) * 100) : '—'}% of entered budget${!withinRecommendationBudget ? ' · over budget' : (!withinAvailableFunds ? ' · insufficient balance' : '')}</div>
           <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${callLots + putLots} lots total · <span style="color: var(--success); font-weight: 700;">Ratio 1:${(putLots / callLots).toFixed(2)}</span></div>
         </td>
 
@@ -1409,7 +1442,7 @@ function renderPairs() {
           </button>
           <button type="button" class="btn btn-outline btn-sm"
             ${withinBudget ? '' : 'disabled'}
-            title="${withinBudget ? 'Add adjusted quantities as a paper position' : `Need ₹${formatMoney(adjustedCost)}; maximum is ₹${formatMoney(Math.min(budget, availableFunds))}` }"
+            title="${withinBudget ? 'Add adjusted quantities as a paper position' : !withinAvailableFunds ? `Need ₹${formatMoney(adjustedCost)}; available balance is ₹${formatMoney(availableFunds)}` : `Need ₹${formatMoney(adjustedCost)}; entered recommendation budget is ₹${formatMoney(budget)}` }"
             onclick="event.stopPropagation(); addPairToPnl('${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
             style="margin-top:6px; width:100%; max-width:160px; border-color:rgba(56,189,248,.5); color:#7dd3fc;">
             ＋ Add to Position P&amp;L
@@ -1462,9 +1495,9 @@ function renderPairs() {
     } else if (minRequiredBudget < Infinity && budget < minRequiredBudget) {
       const suggested = Math.ceil(minRequiredBudget / 5000) * 5000;
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 32px 20px;">
-        <div style="color: #fbbf24; font-weight: 700; margin-bottom: 8px;">No pair fits the available recommendation budget of ₹${formatMoney(budget)}</div>
-        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available to trade: ₹${formatMoney(availableFunds)}.</div>
-        ${availableFunds >= minRequiredBudget ? `<button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set budget to ₹${suggested.toLocaleString()}</button>` : ''}
+        <div style="color: #fbbf24; font-weight: 700; margin-bottom: 8px;">No pair fits the entered recommendation budget of ₹${formatMoney(budget)}</div>
+        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available paper balance: ₹${formatMoney(availableFunds)}. Increasing the recommendation budget shows pairs; Add to Position P&amp;L stays disabled unless balance covers them.</div>
+        ${budget < minRequiredBudget ? `<button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set recommendation budget to ₹${suggested.toLocaleString()}</button>` : ''}
       </td></tr>`;
     } else {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">No matching pairs found. Adjust budget or switch index above.</td></tr>`;
@@ -3449,7 +3482,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   };
   const requiredCapital = pnlPositionInvestment(position);
   const available = Math.max(0, paperAvailableBalance());
-  const selectedBudget = Math.min(Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0), available);
+  const selectedBudget = Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0);
   if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
     showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
     return false;
