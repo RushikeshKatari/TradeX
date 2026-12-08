@@ -3637,6 +3637,8 @@ function saveSafeExitSettings() {
 function maybeTriggerSafeExit(position, pnl) {
   const rules = position.safe_exit;
   if (!rules || latestState?.enabled !== true || safeExitBusyPositions.has(String(position.id))) return;
+  const openedAt = Date.parse(position.opened_at || position.created_at || '');
+  if (Number.isFinite(openedAt) && Date.now() - openedAt < 10_000) return;
   const target = Number(rules.target_max) || 0;
   const stop = Number(rules.stop_loss) || 0;
   const reason = target > 0 && pnl >= target ? `Safe exit target reached (₹${formatMoney(target)})`
