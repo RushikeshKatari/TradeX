@@ -28,6 +28,18 @@ let currentRecommendedPairKeys = new Set();
 let currentRecommendedPairScope = '';
 
 const TRADE_SETTING_WINDOWS = [300, 600, 900, 1800, 3600, 7200, 14400];
+const AUTO_ENTRY_CONFIRMATION_OPTIONS = [1, 2, 3, 5, 10, 15, 30];
+const MINIMUM_TRADE_HOLD_OPTIONS = [0, 5, 10, 15, 30, 60, 120];
+function getTradingSettingSeconds(key, localKey, options, fallback) {
+  const value = Number(latestState?.trading_settings?.[key] ?? localStorage.getItem(localKey));
+  return options.includes(value) ? value : fallback;
+}
+function getAutoEntryConfirmationSeconds() {
+  return getTradingSettingSeconds('auto_entry_confirmation_seconds', 'tradex.autoEntryConfirmationSeconds', AUTO_ENTRY_CONFIRMATION_OPTIONS, 3);
+}
+function getMinimumTradeHoldSeconds() {
+  return getTradingSettingSeconds('minimum_trade_hold_seconds', 'tradex.minimumTradeHoldSeconds', MINIMUM_TRADE_HOLD_OPTIONS, 10);
+}
 function getAutoTradeCooldownSeconds() {
   const value = Number(latestState?.trading_settings?.auto_trade_cooldown_seconds
     ?? localStorage.getItem('tradex.autoTradeCooldownSeconds'));
@@ -186,6 +198,15 @@ function updatePairAlertCooldownButtons() {
         ? 'Auto-entry is waiting for sufficient funds or recommendation budget'
         : (autoEntry ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm');
     }
+  });
+  document.querySelectorAll('.pair-entry-countdown[data-entry-until]').forEach(timer => {
+    const until = Number(timer.dataset.entryUntil) || 0;
+    const remaining = Math.max(0, until - Date.now());
+    if (remaining <= 0) {
+      timer.textContent = 'Entering trade…';
+      return;
+    }
+    timer.textContent = `Entering trade in ${Math.ceil(remaining / 1000)} sec`;
   });
 }
 
@@ -777,6 +798,9 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
     settings.autoEntryThresholdSince = 0;
     savePairAlertConfigs();
   }
+  const confirmationMs = getAutoEntryConfirmationSeconds() * 1000;
+  settings.autoEntryCountdownUntil = discountThresholdReached && !settings.autoEntryFired && !hasOpenPosition
+    ? Number(settings.autoEntryThresholdSince) + confirmationMs : 0;
   if (live && autoEntryCanRun && hasOpenPosition && !settings.autoEntryFired) {
     settings.autoEntryFired = true;
     settings.autoEntryFiredAt = Date.now();
@@ -794,7 +818,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   }
 
   if (live && autoEntryCanRun && autoEntryThresholdReady && !settings.autoEntryFired && !hasOpenPosition
-      && discountThresholdReached && Date.now() - Number(settings.autoEntryThresholdSince) > 3000) {
+      && discountThresholdReached && Date.now() - Number(settings.autoEntryThresholdSince) >= confirmationMs) {
     const requiredCapital = (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize);
     const availableCapital = Math.max(0, paperAvailableBalance());
     const selectedBudget = Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0);
@@ -1573,6 +1597,8 @@ function renderPairs() {
     const pairAlert = getPairAlertConfigs()[alertKey] || {};
     const alertLive = latestState?.enabled === true && latestState?.is_cached !== true;
     evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, pairContext, alertLive);
+    const autoEntryCountdownUntil = Number(pairAlert.autoEntryCountdownUntil) || 0;
+    const autoEntryCountdownRemaining = Math.max(0, autoEntryCountdownUntil - Date.now());
     const autoEntryCooldownUntil = Number(getRecommendedPairCooldownState().until) || 0;
     const autoEntryCooldownRemaining = Math.max(0, autoEntryCooldownUntil - Date.now());
     const autoEntryCooldownSeconds = Math.ceil(autoEntryCooldownRemaining / 1000);
@@ -1615,7 +1641,7 @@ function renderPairs() {
     const isSelected = window.activeSelectedPair && Number(window.activeSelectedPair.ce) === ce && Number(window.activeSelectedPair.pe) === pe;
 
     out.push(`
-      <tr class="${isSelected ? 'pair-row-selected' : ''}"
+      <tr class="${isSelected ? 'pair-row-selected' : ''} ${autoEntryCountdownRemaining > 0 ? 'pair-entry-countdown-active' : ''}"
           data-pair-key="${ce}_${pe}"
           onclick="selectPairRow(${ce}, ${pe}, this)"
           onmouseenter="highlightChainStrikes(${ce}, ${pe})"
@@ -1687,6 +1713,7 @@ function renderPairs() {
             data-cooldown-until="${autoEntryCooldownRemaining > 0 ? autoEntryCooldownUntil : 0}" data-auto-entry-on="${pairAlert.autoEnter === true}" data-entry-blocked="${pairAlert.autoEntryBlocked === true}"
             onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
             title="${autoEntryCooldownRemaining > 0 ? 'Recommended pairs changed. Auto-entry is observing market data during this countdown.' : (pairAlert.autoEntryBlocked ? `Auto-entry waiting: needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available ₹${formatMoney(pairAlert.autoEntryAvailable)}; budget ₹${formatMoney(pairAlert.autoEntryBudget)}` : (pairAlert.autoEnter ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm'))}">${autoEntryCooldownRemaining > 0 ? `⏳ ${autoEntryCooldownClock}` : (pairAlert.autoEntryBlocked ? '⏳ Waiting funds' : (pairAlert.autoEnter ? '⚡ Auto-entry ON' : '🔔 Pair alerts'))}</button>
+          ${autoEntryCountdownRemaining > 0 ? `<div class="pair-entry-countdown" data-entry-until="${autoEntryCountdownUntil}" role="status" aria-live="polite">Entering trade in ${Math.ceil(autoEntryCountdownRemaining / 1000)} sec</div>` : ''}
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
@@ -2936,7 +2963,6 @@ function renderStrategyPackPanel(p) {
             <button class="btn btn-outline btn-sm" onclick="openPositionGroww(${p.id})" title="Open all position legs on Groww" style="font-size: 11px;">🚀 Groww All</button>
             <button class="btn btn-outline btn-sm" onclick="copyPositionSymbols(${p.id})" title="Copy symbols for Kite" style="font-size: 11px;">🪁 Copy All</button>
             <button class="btn btn-outline btn-sm" onclick="openEditPnlPosition(${p.id})">✎ Edit Entry / Lots</button>
-            <button class="btn btn-outline btn-sm safe-exit-button" onclick="openSafeExitSettings(${p.id})">🛡 ${p.safe_exit ? 'Safe Exit Set' : 'Set Safe Exit'}</button>
             <button class="btn btn-sm btn-danger" onclick="exitPnlPosition(${p.id})" title="Close this paper trade and save it to trade history">↗ Exit Trade</button>
             <button class="btn btn-sm btn-danger" onclick="removePnlPosition(${p.id})">✕ Remove Strategy</button>
           </div>
@@ -3163,7 +3189,6 @@ function renderPnl(force = true) {
           </div>
           <div style="display:flex; gap:6px;">
             <button class="btn btn-sm btn-outline" onclick="openEditPnlPosition(${p.id})">✎ Edit</button>
-            <button class="btn btn-sm btn-outline safe-exit-button" onclick="openSafeExitSettings(${p.id})">🛡 ${p.safe_exit ? 'Safe Exit Set' : 'Set Safe Exit'}</button>
             <button class="btn btn-sm btn-danger" onclick="exitPnlPosition(${p.id})" title="Close this paper trade and save it to trade history">↗ Exit Trade</button>
             <button class="btn btn-sm btn-outline" onclick="removePnlPosition(${p.id})">✕ Remove</button>
           </div>
@@ -3639,6 +3664,7 @@ function openSafeExitSettings(id) {
   const position = pnlPositions.find(item => String(item.id) === String(id));
   if (!position) return;
   document.getElementById('safeExitPositionId').value = String(id);
+  document.getElementById('safeExitModalTitle').textContent = position.safe_exit ? 'Edit Take Profit / Stop Loss' : 'Set Take Profit / Stop Loss';
   document.getElementById('safeExitTargetMin').value = position.safe_exit?.target_min ?? '';
   document.getElementById('safeExitTargetMax').value = position.safe_exit?.target_max ?? '';
   document.getElementById('safeExitStopLoss').value = position.safe_exit?.stop_loss ?? '';
@@ -3672,14 +3698,14 @@ function saveSafeExitSettings() {
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   closeSafeExitSettings();
   renderPnl();
-  showToast('Safe exit is set. This paper position will close automatically when a limit is reached.', 'success');
+  showToast('Take profit / stop loss saved for this open paper position.', 'success');
 }
 
 function maybeTriggerSafeExit(position, pnl) {
   const rules = position.safe_exit;
   if (!rules || latestState?.enabled !== true || safeExitBusyPositions.has(String(position.id))) return;
   const openedAt = Date.parse(position.opened_at || position.created_at || '');
-  if (Number.isFinite(openedAt) && Date.now() - openedAt < 10_000) return;
+  if (Number.isFinite(openedAt) && Date.now() - openedAt < getMinimumTradeHoldSeconds() * 1000) return;
   const target = Number(rules.target_max) || 0;
   const stop = Number(rules.stop_loss) || 0;
   const reason = target > 0 && pnl >= target ? `Safe exit target reached (₹${formatMoney(target)})`
@@ -3692,10 +3718,11 @@ function maybeTriggerSafeExit(position, pnl) {
 function positionSafeExitSummary(position) {
   const target = Number(position?.safe_exit?.target_max) || 0;
   const stop = Number(position?.safe_exit?.stop_loss) || 0;
-  if (!(target > 0 || stop > 0)) return '';
   return `<div class="pnl-safe-exit-summary" aria-label="Configured automatic exit limits">
     ${target > 0 ? `<span class="pnl-safe-exit-target"><small>TP</small><strong>+₹${formatMoney(target)}</strong></span>` : ''}
     ${stop > 0 ? `<span class="pnl-safe-exit-stop"><small>SL</small><strong>−₹${formatMoney(stop)}</strong></span>` : ''}
+    ${target <= 0 && stop <= 0 ? '<span class="pnl-safe-exit-empty">No TP / SL set</span>' : ''}
+    <button type="button" class="btn btn-outline btn-sm safe-exit-button" onclick="openSafeExitSettings(${Number(position.id)})" aria-label="Edit take profit and stop loss for this open position">✎ Edit TP / SL</button>
   </div>`;
 }
 

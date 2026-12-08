@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TradeX Pro · Options Chain &amp; Trading Terminal</title>
   <link rel="icon" type="image/png" href="/static/images/tradex-logo.png">
-  <link rel="stylesheet" href="/static/css/main.css?v=2.53">
+  <link rel="stylesheet" href="/static/css/main.css?v=2.56">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -805,7 +805,7 @@
   <div class="modal-backdrop" id="safeExitModal">
     <div class="modal-box safe-exit-modal">
       <div class="modal-header">
-        <div><div class="modal-title">🛡 Set Safe Exit</div><div class="form-hint">Automatically close this paper position when live P&amp;L reaches a limit.</div></div>
+        <div><div id="safeExitModalTitle" class="modal-title">Set Take Profit / Stop Loss</div><div class="form-hint">Adjust the exit limits for this open paper position. Changes take effect on the next live P&amp;L update.</div></div>
         <button class="modal-close" type="button" onclick="closeSafeExitSettings()">✕</button>
       </div>
       <input type="hidden" id="safeExitPositionId">
@@ -816,7 +816,7 @@
       </div>
       <p class="form-hint">Minimum is a reference level; the maximum triggers the profit exit. Leave either the target maximum or stop loss blank to disable that limit. Safe exit runs while live market data is enabled.</p>
       <div id="safeExitError" class="form-error"></div>
-      <div class="modal-footer"><button class="btn btn-outline" type="button" onclick="closeSafeExitSettings()">Cancel</button><button class="btn btn-primary" type="button" onclick="saveSafeExitSettings()">Save Safe Exit</button></div>
+      <div class="modal-footer"><button class="btn btn-outline" type="button" onclick="closeSafeExitSettings()">Cancel</button><button class="btn btn-primary" type="button" onclick="saveSafeExitSettings()">Save TP / SL</button></div>
     </div>
   </div>
 
@@ -869,7 +869,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.56"></script>
+  <script src="/static/js/app.js?v=2.59"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

@@ -999,6 +999,8 @@ table.data-table tbody tr.atm-row {
 
 .pnl-safe-exit-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .pnl-safe-exit-summary > span { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 7px; background: rgba(5,11,22,.42); }
+.pnl-safe-exit-summary .pnl-safe-exit-empty { color: var(--text-dim); font-size: 11px; }
+.pnl-safe-exit-summary .safe-exit-button { margin-left: auto; }
 .pnl-safe-exit-summary small { color: var(--text-dim); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
 .pnl-safe-exit-summary strong { font: 800 12px 'JetBrains Mono', monospace; }
 .pnl-safe-exit-target strong { color: #10b981; }
@@ -1736,6 +1738,11 @@ td.spot-divider-td {
 .pair-alert-button { margin-top:6px; width:100%; max-width:140px; border-color:rgba(251,191,36,.42); color:#fcd34d; }
 .pair-alert-button.is-active { background:rgba(251,191,36,.12); box-shadow:0 0 12px rgba(251,191,36,.12); }
 .pair-alert-button.is-cooling { border-color:rgba(251,191,36,.78); color:#fde68a; background:rgba(251,191,36,.16); box-shadow:0 0 14px rgba(251,191,36,.25); font-variant-numeric:tabular-nums; }
+.pair-entry-countdown-active { position: relative; animation: pair-entry-glow 0.55s ease-in-out infinite alternate; }
+.pair-entry-countdown-active > td { background-color: rgba(251,191,36,.09) !important; }
+.pair-entry-countdown { margin: 7px auto 0; width: max-content; max-width: 100%; padding: 5px 10px; border: 1px solid rgba(251,191,36,.75); border-radius: 999px; color: #fde68a; background: rgba(120,53,15,.55); box-shadow: 0 0 16px rgba(251,191,36,.35); font-size: 11px; font-weight: 900; font-variant-numeric: tabular-nums; animation: pair-entry-timer-pulse .55s ease-in-out infinite alternate; }
+@keyframes pair-entry-glow { from { box-shadow: inset 0 0 0 1px rgba(251,191,36,.25); } to { box-shadow: inset 0 0 0 2px rgba(251,191,36,.85), 0 0 18px rgba(251,191,36,.22); } }
+@keyframes pair-entry-timer-pulse { from { transform: scale(.98); } to { transform: scale(1.02); } }
 .pair-alert-modal { max-width:520px; }
 .pair-alert-modal .form-hint { margin-top:5px; }
 .pair-alert-section { padding:14px; border:1px solid var(--border-subtle); border-radius:10px; background:rgba(15,23,42,.4); }

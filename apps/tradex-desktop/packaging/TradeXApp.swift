@@ -1,13 +1,61 @@
 import AppKit
 import Foundation
+import QuartzCore
+
+final class TradeXAnimatedButton: NSButton {
+    private var hoverArea: NSTrackingArea?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.shadowColor = NSColor.systemTeal.cgColor
+        layer?.shadowOffset = .zero
+        layer?.shadowRadius = 0
+        layer?.shadowOpacity = 0
+    }
+
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea = hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        layer?.shadowRadius = 15
+        layer?.shadowOpacity = 0.85
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        layer?.shadowRadius = 0
+        layer?.shadowOpacity = 0
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let press = CAKeyframeAnimation(keyPath: "transform.scale")
+        press.values = [1.0, 0.94, 1.03, 1.0]
+        press.keyTimes = [0, 0.35, 0.72, 1]
+        press.duration = 0.28
+        layer?.add(press, forKey: "tradex.press")
+        super.mouseDown(with: event)
+    }
+}
 
 @main
 final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var window: NSWindow!
+    private var backgroundLogoView: NSImageView!
+    private var currentContainer: NSView?
     private var backend: Process?
     private var stateTimer: Timer?
     private var countdownTimer: Timer?
-    private var scrapingSwitch: NSSwitch!
+    private var scrapingSwitch: TradeXAnimatedButton!
     private var statusLabel: NSTextField!
     private var countdownLabel: NSTextField!
     private var alertStatusLabel: NSTextField!
@@ -19,10 +67,13 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var soundPicker: NSPopUpButton!
     private var autoTradeCooldownPicker: NSPopUpButton!
     private var pairHistoryWindowPicker: NSPopUpButton!
+    private var autoEntryConfirmationPicker: NSPopUpButton!
+    private var minimumTradeHoldPicker: NSPopUpButton!
     private var lastUpdate: Date?
     private var refreshSeconds: Double = 2
     private var isScanning = false
     private var hasActiveFeed = false
+    private var scrapingIsOn = false
     private var pendingSettings = false
     private var activeAlertKey = ""
     private var alertSoundTimer: Timer?
@@ -57,113 +108,186 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let label = NSTextField(labelWithString: title)
         label.font = .systemFont(ofSize: size, weight: weight)
         label.frame = NSRect(x: x, y: y, width: width, height: max(18, size + 5))
-        window.contentView?.addSubview(label)
+        (currentContainer ?? window.contentView)?.addSubview(label)
         return label
     }
 
     private func addCheckbox(_ title: String, key: String, tag: Int, x: CGFloat, y: CGFloat, section: Bool) {
-        let control = NSButton(checkboxWithTitle: title, target: self, action: #selector(settingChanged(_:)))
+        let control = TradeXAnimatedButton(frame: NSRect(x: x, y: y, width: 250, height: 28))
+        control.setButtonType(.switch)
+        control.title = title
+        control.target = self
+        control.action = #selector(settingChanged(_:))
+        control.contentTintColor = .white
         control.identifier = NSUserInterfaceItemIdentifier(key)
         control.tag = tag
-        control.frame = NSRect(x: x, y: y, width: 250, height: 24)
         if section { sectionControls[key] = control } else { marketControls[key] = control }
-        window.contentView?.addSubview(control)
+        (currentContainer ?? window.contentView)?.addSubview(control)
     }
 
     private func addSeparator(y: CGFloat) {
         let line = NSBox(frame: NSRect(x: 24, y: y, width: 532, height: 1))
         line.boxType = .separator
-        window.contentView?.addSubview(line)
+        (currentContainer ?? window.contentView)?.addSubview(line)
     }
 
     private func buildWindow() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 835),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 600),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "TradeX"
+        window.backgroundColor = NSColor(calibratedRed: 0.025, green: 0.045, blue: 0.085, alpha: 1)
+        window.isOpaque = false
+        window.hasShadow = true
         window.center()
-        window.minSize = NSSize(width: 580, height: 835)
-        window.maxSize = NSSize(width: 580, height: 835)
+        window.minSize = NSSize(width: 640, height: 600)
+        window.maxSize = NSSize(width: 640, height: 600)
 
-        addLabel("TradeX", x: 26, y: 790, width: 300, size: 23, weight: .bold)
-        addLabel("Backend scraping", x: 28, y: 752, width: 235, size: 14, weight: .semibold)
-        scrapingSwitch = NSSwitch(frame: NSRect(x: 500, y: 746, width: 50, height: 32))
+        if let content = window.contentView {
+            content.wantsLayer = true
+            content.layer?.backgroundColor = NSColor(calibratedRed: 0.025, green: 0.045, blue: 0.085, alpha: 1).cgColor
+            let gradient = CAGradientLayer()
+            gradient.frame = content.bounds
+            gradient.colors = [NSColor(calibratedRed: 0.035, green: 0.075, blue: 0.14, alpha: 1).cgColor,
+                               NSColor(calibratedRed: 0.018, green: 0.03, blue: 0.06, alpha: 1).cgColor]
+            gradient.startPoint = CGPoint(x: 0, y: 1)
+            gradient.endPoint = CGPoint(x: 1, y: 0)
+            content.layer?.addSublayer(gradient)
+            if let logo = Bundle.main.url(forResource: "TradeX-Logo-Source", withExtension: "png"),
+               let image = NSImage(contentsOf: logo) {
+                backgroundLogoView = NSImageView(frame: content.bounds.insetBy(dx: -100, dy: -130))
+                backgroundLogoView.image = image
+                backgroundLogoView.imageScaling = .scaleProportionallyUpOrDown
+                backgroundLogoView.alphaValue = 0.28
+                backgroundLogoView.wantsLayer = true
+                backgroundLogoView.layer?.compositingFilter = "screenBlendMode"
+                content.addSubview(backgroundLogoView, positioned: .below, relativeTo: nil)
+            }
+        }
+
+        currentContainer = window.contentView
+        addLabel("TradeX", x: 24, y: 545, width: 300, size: 23, weight: .bold)
+        addLabel("Backend scraping", x: 26, y: 515, width: 235, size: 13, weight: .semibold)
+        scrapingSwitch = TradeXAnimatedButton(frame: NSRect(x: 548, y: 500, width: 60, height: 60))
+        scrapingSwitch.title = "⏻"
+        scrapingSwitch.isBordered = false
+        scrapingSwitch.font = .systemFont(ofSize: 27, weight: .semibold)
+        scrapingSwitch.wantsLayer = true
+        scrapingSwitch.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.16).cgColor
+        scrapingSwitch.contentTintColor = .systemRed
         scrapingSwitch.target = self
         scrapingSwitch.action = #selector(toggleScraping(_:))
         window.contentView?.addSubview(scrapingSwitch)
-        statusLabel = addLabel("Scraping is OFF", x: 28, y: 720, width: 510, size: 12)
+        statusLabel = addLabel("Scraping is OFF", x: 26, y: 490, width: 510, size: 11)
         statusLabel.textColor = .secondaryLabelColor
-        countdownLabel = addLabel("Price updates are paused", x: 28, y: 696, width: 510, size: 12, weight: .medium)
+        countdownLabel = addLabel("Price updates are paused", x: 26, y: 469, width: 510, size: 11, weight: .medium)
         countdownLabel.textColor = .systemTeal
 
-        addSeparator(y: 680)
-        addLabel("SECTIONS", x: 28, y: 650, width: 220, size: 11, weight: .bold)
-        addCheckbox("Terminal & Pairs", key: "terminal", tag: 100, x: 28, y: 620, section: true)
-        addCheckbox("Position PnL", key: "pnl", tag: 101, x: 300, y: 620, section: true)
-        addCheckbox("Technical Analysis", key: "technical", tag: 102, x: 28, y: 590, section: true)
-        addCheckbox("Gold Liquidity", key: "gold_liquidity", tag: 103, x: 300, y: 590, section: true)
+        let tabs = NSTabView(frame: NSRect(x: 18, y: 68, width: 604, height: 386))
+        tabs.tabViewType = .topTabsBezelBorder
+        tabs.drawsBackground = false
+        window.contentView?.addSubview(tabs)
+        func page(_ title: String) -> NSView {
+            let item = NSTabViewItem(identifier: title)
+            item.label = title
+            let view = NSView(frame: NSRect(x: 0, y: 0, width: 604, height: 356))
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.clear.cgColor
+            item.view = view
+            tabs.addTabViewItem(item)
+            return view
+        }
 
-        addSeparator(y: 568)
-        addLabel("MARKETS", x: 28, y: 538, width: 220, size: 11, weight: .bold)
-        addCheckbox("NIFTY", key: "NIFTY", tag: 200, x: 28, y: 508, section: false)
-        addCheckbox("SENSEX", key: "SENSEX", tag: 201, x: 300, y: 508, section: false)
-        addCheckbox("Gold Mini", key: "GOLDM", tag: 202, x: 28, y: 478, section: false)
-        addCheckbox("Silver Mini", key: "SILVERM", tag: 203, x: 300, y: 478, section: false)
+        currentContainer = page("Sections & Markets")
+        addLabel("Choose which parts of TradeX can fetch live data", x: 18, y: 315, width: 540, size: 12)
+        addLabel("SECTIONS", x: 18, y: 272, width: 220, size: 11, weight: .bold)
+        addCheckbox("Terminal & Pairs", key: "terminal", tag: 100, x: 18, y: 235, section: true)
+        addCheckbox("Position PnL", key: "pnl", tag: 101, x: 300, y: 235, section: true)
+        addCheckbox("Technical Analysis", key: "technical", tag: 102, x: 18, y: 200, section: true)
+        addCheckbox("Gold Liquidity", key: "gold_liquidity", tag: 103, x: 300, y: 200, section: true)
+        addSeparator(y: 166)
+        addLabel("MARKETS", x: 18, y: 137, width: 220, size: 11, weight: .bold)
+        addCheckbox("NIFTY", key: "NIFTY", tag: 200, x: 18, y: 100, section: false)
+        addCheckbox("SENSEX", key: "SENSEX", tag: 201, x: 300, y: 100, section: false)
+        addCheckbox("Gold Mini", key: "GOLDM", tag: 202, x: 18, y: 65, section: false)
+        addCheckbox("Silver Mini", key: "SILVERM", tag: 203, x: 300, y: 65, section: false)
 
-        addSeparator(y: 456)
-        addLabel("AUTO-TRADE & REQUIREMENT HISTORY", x: 28, y: 426, width: 420, size: 11, weight: .bold)
-        addLabel("Auto-trade cooldown", x: 28, y: 397, width: 220, size: 11)
-        autoTradeCooldownPicker = NSPopUpButton(frame: NSRect(x: 28, y: 365, width: 235, height: 26), pullsDown: false)
+        currentContainer = page("Trading")
+        addLabel("AUTO-TRADE & REQUIREMENT HISTORY", x: 18, y: 315, width: 440, size: 11, weight: .bold)
+        addLabel("Auto-trade cooldown", x: 18, y: 275, width: 240, size: 11)
+        autoTradeCooldownPicker = NSPopUpButton(frame: NSRect(x: 18, y: 240, width: 250, height: 26), pullsDown: false)
         autoTradeCooldownPicker.addItems(withTitles: ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
         for (index, seconds) in [300, 600, 900, 1800, 3600, 7200, 14400].enumerated() { autoTradeCooldownPicker.item(at: index)?.tag = seconds }
         autoTradeCooldownPicker.target = self
         autoTradeCooldownPicker.action = #selector(tradingSettingsChanged(_:))
-        window.contentView?.addSubview(autoTradeCooldownPicker)
+        currentContainer?.addSubview(autoTradeCooldownPicker)
 
-        addLabel("Requirement / discount lookback", x: 300, y: 397, width: 240, size: 11)
-        pairHistoryWindowPicker = NSPopUpButton(frame: NSRect(x: 300, y: 365, width: 235, height: 26), pullsDown: false)
+        addLabel("Requirement / discount lookback", x: 310, y: 275, width: 260, size: 11)
+        pairHistoryWindowPicker = NSPopUpButton(frame: NSRect(x: 310, y: 240, width: 250, height: 26), pullsDown: false)
         pairHistoryWindowPicker.addItems(withTitles: ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
         for (index, seconds) in [300, 600, 900, 1800, 3600, 7200, 14400].enumerated() { pairHistoryWindowPicker.item(at: index)?.tag = seconds }
         pairHistoryWindowPicker.target = self
         pairHistoryWindowPicker.action = #selector(tradingSettingsChanged(_:))
-        window.contentView?.addSubview(pairHistoryWindowPicker)
+        currentContainer?.addSubview(pairHistoryWindowPicker)
 
-        addSeparator(y: 347)
-        addLabel("MIDPOINT ENTRY ALERT", x: 28, y: 326, width: 290, size: 11, weight: .bold)
-        alertSwitch = NSSwitch(frame: NSRect(x: 500, y: 319, width: 50, height: 32))
+        addLabel("Auto-entry discount confirmation", x: 18, y: 195, width: 250, size: 11)
+        autoEntryConfirmationPicker = NSPopUpButton(frame: NSRect(x: 18, y: 160, width: 250, height: 26), pullsDown: false)
+        autoEntryConfirmationPicker.addItems(withTitles: ["1 second", "2 seconds", "3 seconds", "5 seconds", "10 seconds", "15 seconds", "30 seconds"])
+        for (index, seconds) in [1, 2, 3, 5, 10, 15, 30].enumerated() { autoEntryConfirmationPicker.item(at: index)?.tag = seconds }
+        autoEntryConfirmationPicker.target = self
+        autoEntryConfirmationPicker.action = #selector(tradingSettingsChanged(_:))
+        currentContainer?.addSubview(autoEntryConfirmationPicker)
+
+        addLabel("Minimum trade holding time", x: 310, y: 195, width: 260, size: 11)
+        minimumTradeHoldPicker = NSPopUpButton(frame: NSRect(x: 310, y: 160, width: 250, height: 26), pullsDown: false)
+        minimumTradeHoldPicker.addItems(withTitles: ["Off", "5 seconds", "10 seconds", "15 seconds", "30 seconds", "1 minute", "2 minutes"])
+        for (index, seconds) in [0, 5, 10, 15, 30, 60, 120].enumerated() { minimumTradeHoldPicker.item(at: index)?.tag = seconds }
+        minimumTradeHoldPicker.target = self
+        minimumTradeHoldPicker.action = #selector(tradingSettingsChanged(_:))
+        currentContainer?.addSubview(minimumTradeHoldPicker)
+
+        currentContainer = page("Alerts")
+        addLabel("MIDPOINT ENTRY ALERT", x: 18, y: 315, width: 290, size: 11, weight: .bold)
+        alertSwitch = NSSwitch(frame: NSRect(x: 520, y: 307, width: 50, height: 32))
         alertSwitch.target = self
         alertSwitch.action = #selector(alertSettingsChanged(_:))
-        window.contentView?.addSubview(alertSwitch)
+        currentContainer?.addSubview(alertSwitch)
 
-        addLabel("Range below midpoint (₹)", x: 28, y: 283, width: 220, size: 11)
+        addLabel("Range below midpoint (₹)", x: 18, y: 260, width: 220, size: 11)
         alertBelow = NSTextField(string: "20")
-        alertBelow.frame = NSRect(x: 28, y: 253, width: 210, height: 26)
+        alertBelow.frame = NSRect(x: 18, y: 228, width: 230, height: 26)
         alertBelow.delegate = self
         alertBelow.target = self
         alertBelow.action = #selector(alertSettingsChanged(_:))
-        window.contentView?.addSubview(alertBelow)
+        currentContainer?.addSubview(alertBelow)
 
-        addLabel("Range above midpoint (₹)", x: 300, y: 283, width: 220, size: 11)
+        addLabel("Range above midpoint (₹)", x: 310, y: 260, width: 220, size: 11)
         alertAbove = NSTextField(string: "30")
-        alertAbove.frame = NSRect(x: 300, y: 253, width: 210, height: 26)
+        alertAbove.frame = NSRect(x: 310, y: 228, width: 230, height: 26)
         alertAbove.delegate = self
         alertAbove.target = self
         alertAbove.action = #selector(alertSettingsChanged(_:))
-        window.contentView?.addSubview(alertAbove)
+        currentContainer?.addSubview(alertAbove)
 
-        addLabel("Alert sound", x: 28, y: 215, width: 180, size: 11)
-        soundPicker = NSPopUpButton(frame: NSRect(x: 28, y: 182, width: 260, height: 28), pullsDown: false)
+        addLabel("Alert sound", x: 18, y: 185, width: 180, size: 11)
+        soundPicker = NSPopUpButton(frame: NSRect(x: 18, y: 150, width: 260, height: 28), pullsDown: false)
         soundPicker.addItems(withTitles: ["Classic chime", "Quick pulse", "Rising siren", "Soft bell"])
         soundPicker.target = self
         soundPicker.action = #selector(alertSettingsChanged(_:))
-        window.contentView?.addSubview(soundPicker)
-        addLabel("Market, trade and alert settings are saved with this app.", x: 28, y: 151, width: 500, size: 10).textColor = .secondaryLabelColor
-        alertStatusLabel = addLabel("Midpoint alert: idle", x: 28, y: 125, width: 500, size: 11, weight: .medium)
+        currentContainer?.addSubview(soundPicker)
+        addLabel("Alert preferences are saved with this app.", x: 18, y: 105, width: 500, size: 10).textColor = .secondaryLabelColor
+        alertStatusLabel = addLabel("Midpoint alert: idle", x: 18, y: 78, width: 500, size: 11, weight: .medium)
         alertStatusLabel.textColor = .secondaryLabelColor
 
-        let dashboardButton = NSButton(title: "Open TradeX Dashboard", target: self, action: #selector(openDashboardButton(_:)))
-        dashboardButton.bezelStyle = .rounded
-        dashboardButton.frame = NSRect(x: 28, y: 32, width: 200, height: 32)
+        let dashboardButton = TradeXAnimatedButton(frame: NSRect(x: 24, y: 20, width: 210, height: 34))
+        dashboardButton.title = "Open TradeX Dashboard"
+        dashboardButton.target = self
+        dashboardButton.action = #selector(openDashboardButton(_:))
+        dashboardButton.isBordered = false
+        dashboardButton.font = .systemFont(ofSize: 12, weight: .semibold)
+        dashboardButton.contentTintColor = .systemTeal
+        dashboardButton.layer?.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.16).cgColor
+        dashboardButton.frame = NSRect(x: 24, y: 20, width: 200, height: 32)
         window.contentView?.addSubview(dashboardButton)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -176,6 +300,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         soundPicker.selectItem(at: 0)
         autoTradeCooldownPicker.selectItem(withTag: defaults.object(forKey: "autoTrade.cooldownSeconds") as? Int ?? 900)
         pairHistoryWindowPicker.selectItem(withTag: defaults.object(forKey: "pairHistory.windowSeconds") as? Int ?? 900)
+        autoEntryConfirmationPicker.selectItem(withTag: defaults.object(forKey: "autoEntry.confirmationSeconds") as? Int ?? 3)
+        minimumTradeHoldPicker.selectItem(withTag: defaults.object(forKey: "trade.minimumHoldSeconds") as? Int ?? 10)
         if defaults.bool(forKey: "native.workloads.saved") {
             for (key, control) in sectionControls { control.state = defaults.bool(forKey: "section.\(key)") ? .on : .off }
             for (key, control) in marketControls { control.state = defaults.bool(forKey: "market.\(key)") ? .on : .off }
@@ -191,9 +317,25 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         } else {
             applyAlerts(readDataJSON("midpoint_alerts.json"))
         }
-        scrapingSwitch.state = .off
+        setScrapingButton(on: false)
         statusLabel.stringValue = "Backend is OFF"
         updateCountdown()
+    }
+
+    private func setScrapingButton(on: Bool) {
+        scrapingIsOn = on
+        let stateColor = on ? NSColor.systemGreen : NSColor.systemRed
+        scrapingSwitch?.title = "⏻"
+        scrapingSwitch?.toolTip = on ? "Power off · stop backend" : "Power on · start backend"
+        scrapingSwitch?.setAccessibilityLabel(on ? "Power off" : "Power on")
+        scrapingSwitch?.layer?.cornerRadius = 30
+        scrapingSwitch?.layer?.borderWidth = 1.5
+        scrapingSwitch?.layer?.borderColor = stateColor.withAlphaComponent(0.85).cgColor
+        scrapingSwitch?.contentTintColor = stateColor
+        scrapingSwitch?.layer?.backgroundColor = stateColor.withAlphaComponent(0.18).cgColor
+        scrapingSwitch?.layer?.shadowColor = stateColor.cgColor
+        scrapingSwitch?.layer?.shadowRadius = on ? 11 : 0
+        scrapingSwitch?.layer?.shadowOpacity = on ? 0.75 : 0
     }
 
     private func readDataJSON(_ name: String) -> [String: Any]? {
@@ -238,8 +380,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if self.backend === terminated { self.backend = nil }
-                if self.scrapingSwitch?.state == .on {
-                    self.scrapingSwitch?.state = .off
+                if self.scrapingIsOn {
+                    self.setScrapingButton(on: false)
                     self.statusLabel?.stringValue = "Backend stopped"
                     self.updateCountdown()
                 }
@@ -249,9 +391,9 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         backend = process
     }
 
-    @objc private func toggleScraping(_ sender: NSSwitch) {
+    @objc private func toggleScraping(_ sender: NSButton) {
         sender.isEnabled = false
-        let enabled = sender.state == .on
+        let enabled = !scrapingIsOn
         if enabled {
             statusLabel.stringValue = "Starting backend…"
             do {
@@ -264,20 +406,20 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                     DispatchQueue.main.async {
                         sender.isEnabled = true
                         guard ok else {
-                            sender.state = .off
+                            self.setScrapingButton(on: false)
                             self.backend?.terminate()
                             self.statusLabel.stringValue = "Could not start the backend"
                             self.updateCountdown()
                             return
                         }
-                        sender.state = .on
+                        self.setScrapingButton(on: true)
                         self.statusLabel.stringValue = "Scraping is ON · opening dashboard…"
                         self.synchronizeSettingsAndOpenDashboard()
                     }
                 }
             } catch {
                 sender.isEnabled = true
-                sender.state = .off
+                self.setScrapingButton(on: false)
                 statusLabel.stringValue = "Could not start the backend"
                 showError(error.localizedDescription)
             }
@@ -289,7 +431,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 DispatchQueue.main.async {
                     self.waitForBackendExit(attempt: 0) {
                         sender.isEnabled = true
-                        sender.state = .off
+                        self.setScrapingButton(on: false)
                         self.statusLabel.stringValue = self.backend?.isRunning == true ? "Backend did not stop · force stopping…" : "Scraping is OFF · backend stopped"
                         self.updateCountdown()
                     }
@@ -353,7 +495,9 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     private func tradingSettingsPayload() -> [String: Any] {
         return ["auto_trade_cooldown_seconds": autoTradeCooldownPicker.selectedTag(),
-                "pair_history_window_seconds": pairHistoryWindowPicker.selectedTag()]
+                "pair_history_window_seconds": pairHistoryWindowPicker.selectedTag(),
+                "auto_entry_confirmation_seconds": autoEntryConfirmationPicker.selectedTag(),
+                "minimum_trade_hold_seconds": minimumTradeHoldPicker.selectedTag()]
     }
 
     private func saveNativeSettings() {
@@ -366,6 +510,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         defaults.set(sounds[min(max(soundPicker.indexOfSelectedItem, 0), sounds.count - 1)], forKey: "alert.sound")
         defaults.set(autoTradeCooldownPicker.selectedTag(), forKey: "autoTrade.cooldownSeconds")
         defaults.set(pairHistoryWindowPicker.selectedTag(), forKey: "pairHistory.windowSeconds")
+        defaults.set(autoEntryConfirmationPicker.selectedTag(), forKey: "autoEntry.confirmationSeconds")
+        defaults.set(minimumTradeHoldPicker.selectedTag(), forKey: "trade.minimumHoldSeconds")
     }
 
     @objc private func settingChanged(_ sender: NSButton) {
@@ -467,7 +613,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             DispatchQueue.main.async {
                 let enabled = result["enabled"] as? Bool ?? false
-                self.scrapingSwitch?.state = enabled ? .on : .off
+                self.setScrapingButton(on: enabled)
                 self.isScanning = result["scanning"] as? Bool ?? false
                 self.refreshSeconds = max(1, result["refresh_seconds"] as? Double ?? 2)
                 self.lastUpdate = self.parseDate(result["last_update"] as? String)
@@ -508,7 +654,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     }
 
     private func updateCountdown() {
-        guard scrapingSwitch?.state == .on else { countdownLabel?.stringValue = "Price updates are paused"; return }
+        guard scrapingIsOn else { countdownLabel?.stringValue = "Price updates are paused"; return }
         guard hasActiveFeed else { countdownLabel?.stringValue = "Turn on a section and market to fetch prices"; return }
         if isScanning { countdownLabel?.stringValue = "Updating prices now…"; return }
         guard let lastUpdate = lastUpdate else { countdownLabel?.stringValue = "Waiting for the first price update…"; return }

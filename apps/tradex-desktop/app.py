@@ -126,9 +126,13 @@ DEFAULT_WORKLOADS = {
 WORKLOADS_PATH = DATA_DIR / "workloads.json"
 TRADING_SETTINGS_PATH = DATA_DIR / "trading_settings.json"
 ALLOWED_TRADING_WINDOWS = {300, 600, 900, 1800, 3600, 7200, 14400}
+ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS = {1, 2, 3, 5, 10, 15, 30}
+ALLOWED_MINIMUM_HOLD_SECONDS = {0, 5, 10, 15, 30, 60, 120}
 DEFAULT_TRADING_SETTINGS = {
     "auto_trade_cooldown_seconds": 900,
     "pair_history_window_seconds": 900,
+    "auto_entry_confirmation_seconds": 3,
+    "minimum_trade_hold_seconds": 10,
 }
 
 
@@ -158,7 +162,12 @@ def load_trading_settings() -> dict[str, int]:
             value = int(saved.get(key, default))
         except (TypeError, ValueError):
             value = default
-        result[key] = value if value in ALLOWED_TRADING_WINDOWS else default
+        allowed = ALLOWED_TRADING_WINDOWS
+        if key == "auto_entry_confirmation_seconds":
+            allowed = ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS
+        elif key == "minimum_trade_hold_seconds":
+            allowed = ALLOWED_MINIMUM_HOLD_SECONDS
+        result[key] = value if value in allowed else default
     return result
 
 
@@ -174,7 +183,12 @@ def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
             value = int(incoming.get(key, trading_settings.get(key, default)))
         except (TypeError, ValueError):
             value = trading_settings.get(key, default)
-        result[key] = value if value in ALLOWED_TRADING_WINDOWS else default
+        allowed = ALLOWED_TRADING_WINDOWS
+        if key == "auto_entry_confirmation_seconds":
+            allowed = ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS
+        elif key == "minimum_trade_hold_seconds":
+            allowed = ALLOWED_MINIMUM_HOLD_SECONDS
+        result[key] = value if value in allowed else default
     with lock:
         trading_settings = result
         try:
