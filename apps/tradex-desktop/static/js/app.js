@@ -532,6 +532,35 @@ function togglePairDiscountFields() {
   if (fields) fields.hidden = !document.getElementById('pairDiscountAlarmEnabled')?.checked;
 }
 
+function pairAlertEntryCapital(context = activePairAlertContext) {
+  if (!context) return 0;
+  const callCapital = (Number(context.ce) > 0 ? Number(context.cp) : 0) * (Number(context.callLots) || 1);
+  const putCapital = (Number(context.pe) > 0 ? Number(context.pp) : 0) * (Number(context.putLots) || 1);
+  return (callCapital + putCapital) * (Number(context.lotSize) || 1);
+}
+
+function updatePairRiskEstimates() {
+  const capital = pairAlertEntryCapital();
+  [
+    { input: 'pairAutoTarget', mode: 'pairAutoTargetMode', output: 'pairAutoTargetEstimate', label: 'Approx. profit' },
+    { input: 'pairAutoStop', mode: 'pairAutoStopMode', output: 'pairAutoStopEstimate', label: 'Approx. loss' }
+  ].forEach(({ input, mode, output, label }) => {
+    const value = Number(document.getElementById(input)?.value) || 0;
+    const isPercent = document.getElementById(mode)?.value === 'percent';
+    const estimate = document.getElementById(output);
+    if (estimate) estimate.textContent = isPercent && value > 0 && capital > 0
+      ? `${label}: ₹${formatMoney(capital * value / 100)} (based on ₹${formatMoney(capital)} entry capital)`
+      : '';
+  });
+}
+
+document.addEventListener('input', event => {
+  if (event.target?.id === 'pairAutoTarget' || event.target?.id === 'pairAutoStop') updatePairRiskEstimates();
+});
+document.addEventListener('change', event => {
+  if (event.target?.id === 'pairAutoTargetMode' || event.target?.id === 'pairAutoStopMode') updatePairRiskEstimates();
+});
+
 function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedExpiry, ce, pe, cp, pp, callLots, putLots, lotSize) {
   activePairAlertKey = decodeURIComponent(encodedKey || '');
   activePairAlertContext = { index: decodeURIComponent(encodedIndex || ''), expiry: decodeURIComponent(encodedExpiry || ''), ce, pe, cp, pp, callLots, putLots, lotSize };
@@ -543,6 +572,7 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
   document.getElementById('pairAutoTarget').value = settings.targetProfit ?? '';
   document.getElementById('pairAutoTargetMode').value = settings.targetProfitMode === 'percent' ? 'percent' : 'amount';
   document.getElementById('pairAutoStop').value = settings.stopLoss ?? '';
+  document.getElementById('pairAutoStopMode').value = settings.stopLossMode === 'percent' ? 'percent' : 'amount';
   const hasOpenPosition = activePairAlertContext && hasOpenPairPosition(activePairAlertContext);
   const cooldownRemaining = Math.max(0, Number(getRecommendedPairCooldownState().until) - Date.now());
   document.getElementById('pairAutoEntryStatus').textContent = settings.autoEntryBlocked
@@ -560,6 +590,7 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
   document.getElementById('pairAlertError').textContent = '';
   togglePairAutoEnterFields();
   togglePairDiscountFields();
+  updatePairRiskEstimates();
   document.getElementById('pairAlertModal').classList.add('open');
 }
 
@@ -577,6 +608,7 @@ async function savePairAlertSettings() {
   const targetProfit = Number(document.getElementById('pairAutoTarget').value) || 0;
   const targetProfitMode = document.getElementById('pairAutoTargetMode').value === 'percent' ? 'percent' : 'amount';
   const stopLoss = Number(document.getElementById('pairAutoStop').value) || 0;
+  const stopLossMode = document.getElementById('pairAutoStopMode').value === 'percent' ? 'percent' : 'amount';
   const discountThreshold = Number(document.getElementById('pairDiscountThreshold').value) || 0;
   const discountThresholdMode = document.getElementById('pairDiscountThresholdMode').value === 'percent' ? 'percent' : 'amount';
   const error = document.getElementById('pairAlertError');
@@ -609,6 +641,7 @@ async function savePairAlertSettings() {
     targetProfit,
     targetProfitMode,
     stopLoss,
+    stopLossMode,
     alarmEnabled,
     discountThreshold,
     discountThresholdMode,
@@ -763,8 +796,11 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
       const targetProfitAmount = settings.targetProfitMode === 'percent'
         ? requiredCapital * (Number(settings.targetProfit) || 0) / 100
         : Number(settings.targetProfit) || 0;
-      const safeExit = targetProfitAmount > 0 || Number(settings.stopLoss) > 0
-        ? { target_min: 0, target_max: targetProfitAmount, stop_loss: Number(settings.stopLoss) || 0 }
+      const stopLossAmount = settings.stopLossMode === 'percent'
+        ? requiredCapital * (Number(settings.stopLoss) || 0) / 100
+        : Number(settings.stopLoss) || 0;
+      const safeExit = targetProfitAmount > 0 || stopLossAmount > 0
+        ? { target_min: 0, target_max: targetProfitAmount, stop_loss: stopLossAmount }
         : null;
       setTimeout(() => {
         const entered = addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
@@ -3359,6 +3395,38 @@ function renderClosedTrades() {
     host.innerHTML = '<div class="card" style="padding:18px; color:var(--text-muted);">No closed trades saved yet.</div>';
     return;
   }
+  const dayKeyIST = timestamp => {
+    const date = new Date(timestamp || '');
+    if (!Number.isFinite(date.getTime())) return 'unknown';
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+  };
+  const dayLabelIST = day => {
+    if (day === 'unknown') return 'Date unavailable';
+    const [year, month, date] = day.split('-').map(Number);
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
+    }).format(new Date(Date.UTC(year, month - 1, date, 12)));
+  };
+  const tradeCashFlow = trade => {
+    const position = trade.position || {};
+    const configuredLotSize = Number((cfg.indices || []).find(item =>
+      String(item.name).toUpperCase() === String(position.index || '').toUpperCase())?.lot_size);
+    const fallbackLotSize = Number(position.lot_size || position.units || configuredLotSize)
+      || (String(position.index).toUpperCase() === 'SENSEX' ? 20 : 65);
+    return (trade.exit_legs || []).reduce((flow, leg) => {
+      const lots = Number(leg.lots) || 1;
+      const lotSize = Number(leg.lotSize) || fallbackLotSize;
+      const entry = Number(leg.entry_price ?? leg.entry) || 0;
+      const exit = Number(leg.exit_price) || 0;
+      flow.sent += entry * lots * lotSize;
+      flow.received += exit * lots * lotSize;
+      return flow;
+    }, { sent: 0, received: 0 });
+  };
   const durationLabel = (start, end) => {
     const elapsed = Math.max(0, Date.parse(end || '') - Date.parse(start || ''));
     if (!Number.isFinite(elapsed)) return '—';
@@ -3366,7 +3434,18 @@ function renderClosedTrades() {
     const days = Math.floor(minutes / 1440), hours = Math.floor((minutes % 1440) / 60), mins = minutes % 60;
     return [days ? `${days}d` : '', hours ? `${hours}h` : '', `${mins}m`].filter(Boolean).join(' ');
   };
-  host.innerHTML = `<div class="trade-history-grid">${closedPnlTrades.map(trade => {
+  const groupedTrades = new Map();
+  closedPnlTrades.forEach(trade => {
+    const day = dayKeyIST(trade.closed_at);
+    if (!groupedTrades.has(day)) groupedTrades.set(day, []);
+    groupedTrades.get(day).push(trade);
+  });
+  const sortedDays = [...groupedTrades.entries()].sort(([dayA], [dayB]) => {
+    if (dayA === 'unknown') return 1;
+    if (dayB === 'unknown') return -1;
+    return dayB.localeCompare(dayA);
+  });
+  const renderTradeCard = trade => {
       const pos = trade.position || {};
       const legs = trade.exit_legs || [];
       const openedAt = trade.opened_at || pos.opened_at || pos.created_at || (Number(pos.id) ? new Date(Number(pos.id)).toISOString() : '');
@@ -3380,7 +3459,9 @@ function renderClosedTrades() {
         const lots = Number(leg.lots) || 1;
         const entry = Number(leg.entry_price ?? leg.entry) || 0;
         const exit = Number(leg.exit_price) || 0;
-        return `<div class="trade-history-leg"><div><strong>${esc(leg.strike)} ${esc(leg.side)}</strong><span>${lots} lot${lots === 1 ? '' : 's'}</span></div><div><span>Entry</span><strong>₹${formatMoney(entry)}</strong><span>Exit</span><strong>₹${formatMoney(exit)}</strong></div><small>Buy ₹${formatMoney(entry * lots * units)} · Sell ₹${formatMoney(exit * lots * units)}</small></div>`;
+        const sidePnl = (exit - entry) * lots * units;
+        const sidePnlClass = sidePnl >= 0 ? 'positive' : 'negative';
+        return `<div class="trade-history-leg"><div><strong>${esc(leg.strike)} ${esc(leg.side)}</strong><span>${lots} lot${lots === 1 ? '' : 's'}</span></div><div><span>Buy price</span><strong>₹${formatMoney(entry)}</strong><span>Sell price</span><strong>₹${formatMoney(exit)}</strong></div><small>Buy ₹${formatMoney(entry * lots * units)} · Sell ₹${formatMoney(exit * lots * units)}</small><div class="trade-history-side-pnl ${sidePnlClass}"><span>${esc(leg.side)} P&amp;L</span><strong>${sidePnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(sidePnl))}</strong></div></div>`;
       }).join('');
       const tradeId = encodeURIComponent(String(trade.position_id || pos.id || ''));
       const pnl = Number(trade.realized_pnl) || 0;
@@ -3392,7 +3473,29 @@ function renderClosedTrades() {
         <div class="trade-history-legs">${legsText || '<span>No leg details saved</span>'}</div>
         <div class="trade-history-footer"><span>Paper trade · Local history</span><button class="btn btn-sm btn-outline" onclick="deleteClosedTrade('${tradeId}')" title="Delete this local trade record">Delete Trade</button></div>
       </article>`;
-    }).join('')}</div>`;
+  };
+  host.innerHTML = `<div class="trade-history-days">${sortedDays.map(([day, trades]) => {
+    const orderedTrades = [...trades].sort((a, b) => Date.parse(b.closed_at || '') - Date.parse(a.closed_at || ''));
+    const totals = orderedTrades.reduce((sum, trade) => {
+      const flow = tradeCashFlow(trade);
+      sum.sent += flow.sent;
+      sum.received += flow.received;
+      sum.pnl += Number(trade.realized_pnl) || 0;
+      return sum;
+    }, { sent: 0, received: 0, pnl: 0 });
+    const pnlClass = totals.pnl >= 0 ? 'positive' : 'negative';
+    return `<section class="trade-history-day">
+      <div class="trade-history-day-head"><div><h3>${esc(dayLabelIST(day))}</h3><span>${orderedTrades.length} closed trade${orderedTrades.length === 1 ? '' : 's'}</span></div>
+        <strong class="trade-history-day-pnl ${pnlClass}">${totals.pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(totals.pnl))}<small>Daily P&amp;L</small></strong>
+      </div>
+      <div class="trade-history-day-totals">
+        <div><span>Invested</span><strong>₹${formatMoney(totals.sent)}</strong></div>
+        <div><span>Returned</span><strong>₹${formatMoney(totals.received)}</strong></div>
+        <div class="${pnlClass}"><span>Daily P&amp;L</span><strong>${totals.pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(totals.pnl))}</strong></div>
+      </div>
+      <div class="trade-history-grid">${orderedTrades.map(renderTradeCard).join('')}</div>
+    </section>`;
+  }).join('')}</div>`;
 }
 
 async function resetTakenTrades() {

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TradeX Pro · Options Chain &amp; Trading Terminal</title>
   <link rel="icon" type="image/png" href="/static/images/tradex-logo.png">
-  <link rel="stylesheet" href="/static/css/main.css?v=2.50">
+  <link rel="stylesheet" href="/static/css/main.css?v=2.52">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -303,7 +303,7 @@
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin:28px 0 12px;">
           <div>
             <h2 style="font-size:18px; font-weight:800;">Trades Taken</h2>
-            <p style="font-size:12px; color:var(--text-muted);">Closed paper trades with entry, exit, holding time, and realized P&amp;L.</p>
+            <p style="font-size:12px; color:var(--text-muted);">Closed trades grouped by exit day, with daily invested amount, returned amount, and profit or loss.</p>
           </div>
           <div style="display:flex;gap:8px;">
             <button class="btn btn-outline btn-sm" type="button" onclick="loadClosedTrades()">↻ Refresh</button>
@@ -830,10 +830,10 @@
         <label class="pair-alert-toggle"><input id="pairAutoEnterEnabled" type="checkbox" onchange="togglePairAutoEnterFields()"><span>Auto-enter this pair</span></label>
         <div class="form-hint">This setting is saved for this pair only. Enable it separately on any other pair you want to trade automatically.</div>
         <div id="pairAutoEnterFields" class="pair-alert-fields" hidden>
-          <div class="form-group"><label for="pairAutoTarget">Take profit</label><div class="pair-alert-value-row"><input id="pairAutoTarget" class="form-control" type="number" min="0" step="any" placeholder="Optional"><select id="pairAutoTargetMode" class="form-control" aria-label="Take profit mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div></div>
-          <div class="form-group"><label for="pairAutoStop">Stop loss (₹ P&amp;L)</label><input id="pairAutoStop" class="form-control" type="number" min="0" step="any" placeholder="Optional"></div>
+          <div class="form-group"><label for="pairAutoTarget">Take profit</label><div class="pair-alert-value-row"><input id="pairAutoTarget" class="form-control" type="number" min="0" step="any" placeholder="Optional"><select id="pairAutoTargetMode" class="form-control" aria-label="Take profit mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div><div id="pairAutoTargetEstimate" class="form-hint pair-risk-estimate" aria-live="polite"></div></div>
+          <div class="form-group"><label for="pairAutoStop">Stop loss</label><div class="pair-alert-value-row"><input id="pairAutoStop" class="form-control" type="number" min="0" step="any" placeholder="Optional"><select id="pairAutoStopMode" class="form-control" aria-label="Stop loss mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div><div id="pairAutoStopEstimate" class="form-hint pair-risk-estimate" aria-live="polite"></div></div>
           <div class="form-group"><label for="pairAutoEntryDiscount">Auto-enter when discount reaches</label><div class="pair-alert-value-row"><input id="pairAutoEntryDiscount" class="form-control" type="number" min="0" step="any" placeholder="Enter threshold"><select id="pairAutoEntryDiscountMode" class="form-control" aria-label="Auto-entry discount mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div></div>
-          <div class="form-hint">This pair enters once per discount cycle. Current discount is maximum observed requirement minus current requirement; discount percent is current discount ÷ max discount × 100. Take-profit percent uses position entry capital. Paper balance and recommendation budget limits still apply.</div>
+          <div class="form-hint">This pair enters once per discount cycle. Current discount is maximum observed requirement minus current requirement; discount percent is current discount ÷ max discount × 100. Risk percentages use estimated pair entry capital (CE + PE). Paper balance and recommendation budget limits still apply.</div>
           <div id="pairAutoEntryStatus" class="form-hint pair-auto-entry-status" role="status"></div>
         </div>
       </section>
@@ -869,7 +869,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.52"></script>
+  <script src="/static/js/app.js?v=2.55"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>
