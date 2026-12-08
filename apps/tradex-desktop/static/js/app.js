@@ -24,6 +24,8 @@ let recommendedPairSignatureReady = false;
 let pairAlertConfigs = null;
 let activePairAlertKey = '';
 let activePairAlertContext = null;
+let currentRecommendedPairKeys = new Set();
+let currentRecommendedPairScope = '';
 
 const TRADE_SETTING_WINDOWS = [300, 600, 900, 1800, 3600, 7200, 14400];
 function getAutoTradeCooldownSeconds() {
@@ -680,6 +682,11 @@ async function savePairAlertSettings() {
 
 function evaluateConfiguredPairAlerts(state) {
   if (!state?.enabled || state.is_cached === true || tradeXWorkloads.sections.terminal !== true) return;
+  const activeIndex = String(getSelectedPairIndex() || '').toUpperCase();
+  const activeExpiry = getLatestExpiry(activeIndex, state.rows || []);
+  if (!activeIndex || !activeExpiry) return;
+  const activeScope = `${activeIndex}|${activeExpiry}`;
+  const activeRecommendationKeys = currentRecommendedPairScope === activeScope ? currentRecommendedPairKeys : new Set();
   const rows = Array.isArray(state.rows) ? state.rows : [];
   const configs = getPairAlertConfigs();
   for (const [alertKey, settings] of Object.entries(configs)) {
@@ -689,6 +696,18 @@ function evaluateConfiguredPairAlerts(state) {
     const index = String(indexValue || '').toUpperCase();
     const ce = Number(ceValue);
     const pe = Number(peValue);
+    if (index !== activeIndex || String(expiry) !== String(activeExpiry)
+        || !activeRecommendationKeys.has(alertKey)) {
+      if (settings?.autoEntryThresholdSince) {
+        settings.autoEntryThresholdSince = 0;
+        savePairAlertConfigs();
+      }
+      if (settings?.alarmFired) {
+        settings.alarmFired = false;
+        savePairAlertConfigs();
+      }
+      continue;
+    }
     if (!index || !(ce > 0 && pe > 0)) continue;
     const callRow = rows.find(row => String(row.index).toUpperCase() === index && Number(row.strike) === ce && String(row.expiry || '') === expiry);
     const putRow = rows.find(row => String(row.index).toUpperCase() === index && Number(row.strike) === pe && String(row.expiry || '') === expiry);
@@ -1280,6 +1299,13 @@ function renderPairs() {
 
   // Automatically resolve latest expiry from rows (No UI input needed)
   const expiry = getLatestExpiry(name, rows);
+  const recommendationScope = `${String(name).toUpperCase()}|${expiry}`;
+  if (currentRecommendedPairScope !== recommendationScope) {
+    currentRecommendedPairScope = recommendationScope;
+    currentRecommendedPairKeys = new Set();
+  } else {
+    currentRecommendedPairKeys = new Set();
+  }
 
   // Update Meta Badges in UI
   const autoExpiryBadge = document.getElementById('autoExpiryBadge');
@@ -1540,6 +1566,7 @@ function renderPairs() {
       : 50;
     const markerLabelPct = Math.max(9, Math.min(91, markerPct));
     const alertKey = `${String(name).toUpperCase()}|${expiry}|${ce}|${pe}`;
+    currentRecommendedPairKeys.add(alertKey);
     const encodedAlertKey = encodeURIComponent(alertKey);
     const encodedAlertLabel = encodeURIComponent(`${name} ${expiry} · ${ce} CE / ${pe} PE`);
     const pairContext = { index: name, expiry, ce, pe, cp, pp, callLots, putLots, lotSize: lot, maxRequiredBudget, maxDiscount };
