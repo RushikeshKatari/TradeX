@@ -2905,6 +2905,8 @@ function renderStrategyPackPanel(p) {
           </div>
         </div>
 
+        ${positionSafeExitSummary(p)}
+
         <!-- Combined strategy PnL summary -->
         <div class="pnl-hero-box" style="border: 1.5px solid ${overallPnl >= 0 ? 'rgba(16, 185, 129, 0.45)' : 'rgba(244, 63, 94, 0.45)'};">
   <div>
@@ -3129,6 +3131,8 @@ function renderPnl(force = true) {
             <button class="btn btn-sm btn-outline" onclick="removePnlPosition(${p.id})">✕ Remove</button>
           </div>
         </div>
+
+        ${positionSafeExitSummary(p)}
 
         ${pnlExtremesHtml}
 
@@ -3646,6 +3650,16 @@ function maybeTriggerSafeExit(position, pnl) {
   if (!reason) return;
   showToast(`${position.index || 'Position'}: ${reason}. Exiting paper trade.`, target > 0 && pnl >= target ? 'success' : 'error');
   exitPnlPosition(position.id, { automatic: true, reason });
+}
+
+function positionSafeExitSummary(position) {
+  const target = Number(position?.safe_exit?.target_max) || 0;
+  const stop = Number(position?.safe_exit?.stop_loss) || 0;
+  if (!(target > 0 || stop > 0)) return '';
+  return `<div class="pnl-safe-exit-summary" aria-label="Configured automatic exit limits">
+    ${target > 0 ? `<span class="pnl-safe-exit-target"><small>TP</small><strong>+₹${formatMoney(target)}</strong></span>` : ''}
+    ${stop > 0 ? `<span class="pnl-safe-exit-stop"><small>SL</small><strong>−₹${formatMoney(stop)}</strong></span>` : ''}
+  </div>`;
 }
 
 function openPnlModal() {

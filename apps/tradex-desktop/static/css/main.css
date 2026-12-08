@@ -997,6 +997,13 @@ table.data-table tbody tr.atm-row {
   margin-bottom: 14px;
 }
 
+.pnl-safe-exit-summary { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.pnl-safe-exit-summary > span { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--border-subtle); border-radius: 7px; background: rgba(5,11,22,.42); }
+.pnl-safe-exit-summary small { color: var(--text-dim); font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+.pnl-safe-exit-summary strong { font: 800 12px 'JetBrains Mono', monospace; }
+.pnl-safe-exit-target strong { color: #10b981; }
+.pnl-safe-exit-stop strong { color: #f43f5e; }
+
 .pnl-badge {
   font-size: 11px;
   font-weight: 700;
