@@ -750,6 +750,14 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const hasOpenPosition = context ? hasOpenPairPosition(context) : false;
   const autoEntryThreshold = pairDiscountTriggerAmount(settings.autoEntryDiscount, settings.autoEntryDiscountMode, context?.maxDiscount);
   const autoEntryThresholdReady = settings.autoEntryDiscountMode !== 'percent' || Number(context?.maxDiscount) > 0;
+  const discountThresholdReached = live && autoEntryCanRun && autoEntryThresholdReady
+    && !hasOpenPosition && Number(settings.autoEntryDiscount) > 0 && discount >= autoEntryThreshold;
+  if (discountThresholdReached) {
+    if (!Number(settings.autoEntryThresholdSince)) settings.autoEntryThresholdSince = Date.now();
+  } else if (Number(settings.autoEntryThresholdSince)) {
+    settings.autoEntryThresholdSince = 0;
+    savePairAlertConfigs();
+  }
   if (live && autoEntryCanRun && hasOpenPosition && !settings.autoEntryFired) {
     settings.autoEntryFired = true;
     settings.autoEntryFiredAt = Date.now();
@@ -767,7 +775,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   }
 
   if (live && autoEntryCanRun && autoEntryThresholdReady && !settings.autoEntryFired && !hasOpenPosition
-      && Number(settings.autoEntryDiscount) > 0 && discount >= autoEntryThreshold) {
+      && discountThresholdReached && Date.now() - Number(settings.autoEntryThresholdSince) > 3000) {
     const requiredCapital = (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize);
     const availableCapital = Math.max(0, paperAvailableBalance());
     const selectedBudget = Math.max(0, Number(document.getElementById('pairBudget')?.value) || 0);
@@ -787,6 +795,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
     } else {
       settings.autoEntryFired = true;
       settings.autoEntryFiredAt = Date.now();
+      settings.autoEntryThresholdSince = 0;
       settings.autoEntryBlocked = false;
       settings.autoEntryBlockNotified = false;
       settings.autoEntryRequired = requiredCapital;
@@ -808,6 +817,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
         if (!entered) {
           settings.autoEntryFired = false;
           settings.autoEntryFiredAt = 0;
+          settings.autoEntryThresholdSince = 0;
           settings.autoEntryBlocked = true;
           settings.autoEntryBlockNotified = true;
           savePairAlertConfigs();
