@@ -790,16 +790,28 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const hasOpenPosition = context ? hasOpenPairPosition(context) : false;
   const autoEntryThreshold = pairDiscountTriggerAmount(settings.autoEntryDiscount, settings.autoEntryDiscountMode, context?.maxDiscount);
   const autoEntryThresholdReady = settings.autoEntryDiscountMode !== 'percent' || Number(context?.maxDiscount) > 0;
-  const discountThresholdReached = live && autoEntryCanRun && autoEntryThresholdReady
-    && !hasOpenPosition && Number(settings.autoEntryDiscount) > 0 && discount >= autoEntryThreshold;
+  const discountPercent = Number(context?.maxDiscount) > 0
+    ? Math.max(0, (Number(discount) / Number(context.maxDiscount)) * 100)
+    : 0;
+  const discountMeetsAutoEntryThreshold = settings.autoEntryDiscountMode === 'percent'
+    ? discountPercent >= Number(settings.autoEntryDiscount)
+    : Number(discount) >= autoEntryThreshold;
+  // Track sustained discounts while the recommendation cooldown is running.
+  // The cooldown still blocks order entry, but once it ends the entry can fire
+  // immediately if the discount has already held for the configured duration.
+  const discountThresholdReached = live && autoEnterEnabled && autoEntryThresholdReady
+    && !hasOpenPosition && Number(settings.autoEntryDiscount) > 0 && discountMeetsAutoEntryThreshold;
   if (discountThresholdReached) {
-    if (!Number(settings.autoEntryThresholdSince)) settings.autoEntryThresholdSince = Date.now();
+    if (!Number(settings.autoEntryThresholdSince)) {
+      settings.autoEntryThresholdSince = Date.now();
+      savePairAlertConfigs();
+    }
   } else if (Number(settings.autoEntryThresholdSince)) {
     settings.autoEntryThresholdSince = 0;
     savePairAlertConfigs();
   }
   const confirmationMs = getAutoEntryConfirmationSeconds() * 1000;
-  settings.autoEntryCountdownUntil = discountThresholdReached && !settings.autoEntryFired && !hasOpenPosition
+  settings.autoEntryCountdownUntil = discountThresholdReached && autoEntryCanRun && !settings.autoEntryFired && !hasOpenPosition
     ? Number(settings.autoEntryThresholdSince) + confirmationMs : 0;
   if (live && autoEntryCanRun && hasOpenPosition && !settings.autoEntryFired) {
     settings.autoEntryFired = true;
