@@ -69,6 +69,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var pairHistoryWindowPicker: NSPopUpButton!
     private var autoEntryConfirmationPicker: NSPopUpButton!
     private var minimumTradeHoldPicker: NSPopUpButton!
+    private var liveStrikesEachSidePicker: NSPopUpButton!
     private var lastUpdate: Date?
     private var refreshSeconds: Double = 2
     private var isScanning = false
@@ -246,6 +247,14 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         minimumTradeHoldPicker.action = #selector(tradingSettingsChanged(_:))
         currentContainer?.addSubview(minimumTradeHoldPicker)
 
+        addLabel("Live option prices around ATM", x: 18, y: 120, width: 260, size: 11)
+        liveStrikesEachSidePicker = NSPopUpButton(frame: NSRect(x: 18, y: 84, width: 250, height: 26), pullsDown: false)
+        liveStrikesEachSidePicker.addItems(withTitles: ["±1 strike", "±2 strikes", "±3 strikes", "±4 strikes", "±5 strikes", "±7 strikes", "±10 strikes"])
+        for (index, strikes) in [1, 2, 3, 4, 5, 7, 10].enumerated() { liveStrikesEachSidePicker.item(at: index)?.tag = strikes }
+        liveStrikesEachSidePicker.target = self
+        liveStrikesEachSidePicker.action = #selector(tradingSettingsChanged(_:))
+        currentContainer?.addSubview(liveStrikesEachSidePicker)
+
         currentContainer = page("Alerts")
         addLabel("MIDPOINT ENTRY ALERT", x: 18, y: 315, width: 290, size: 11, weight: .bold)
         alertSwitch = NSSwitch(frame: NSRect(x: 520, y: 307, width: 50, height: 32))
@@ -302,6 +311,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         pairHistoryWindowPicker.selectItem(withTag: defaults.object(forKey: "pairHistory.windowSeconds") as? Int ?? 900)
         autoEntryConfirmationPicker.selectItem(withTag: defaults.object(forKey: "autoEntry.confirmationSeconds") as? Int ?? 3)
         minimumTradeHoldPicker.selectItem(withTag: defaults.object(forKey: "trade.minimumHoldSeconds") as? Int ?? 10)
+        liveStrikesEachSidePicker.selectItem(withTag: defaults.object(forKey: "live.strikesEachSide") as? Int ?? 3)
         if defaults.bool(forKey: "native.workloads.saved") {
             for (key, control) in sectionControls { control.state = defaults.bool(forKey: "section.\(key)") ? .on : .off }
             for (key, control) in marketControls { control.state = defaults.bool(forKey: "market.\(key)") ? .on : .off }
@@ -497,7 +507,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         return ["auto_trade_cooldown_seconds": autoTradeCooldownPicker.selectedTag(),
                 "pair_history_window_seconds": pairHistoryWindowPicker.selectedTag(),
                 "auto_entry_confirmation_seconds": autoEntryConfirmationPicker.selectedTag(),
-                "minimum_trade_hold_seconds": minimumTradeHoldPicker.selectedTag()]
+                "minimum_trade_hold_seconds": minimumTradeHoldPicker.selectedTag(),
+                "live_strikes_each_side": liveStrikesEachSidePicker.selectedTag()]
     }
 
     private func saveNativeSettings() {
@@ -512,6 +523,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         defaults.set(pairHistoryWindowPicker.selectedTag(), forKey: "pairHistory.windowSeconds")
         defaults.set(autoEntryConfirmationPicker.selectedTag(), forKey: "autoEntry.confirmationSeconds")
         defaults.set(minimumTradeHoldPicker.selectedTag(), forKey: "trade.minimumHoldSeconds")
+        defaults.set(liveStrikesEachSidePicker.selectedTag(), forKey: "live.strikesEachSide")
     }
 
     @objc private func settingChanged(_ sender: NSButton) {

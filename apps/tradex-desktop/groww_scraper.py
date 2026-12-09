@@ -141,6 +141,9 @@ def fetch_option_chain(
     commodity: bool = False,
     exclude_illiquid: bool = False,
     lot_size: Optional[int] = None,
+    extra_strikes: Optional[list] = None,
+    only_extra_strikes: bool = False,
+    spot_price: Optional[float] = None,
 ) -> dict:
     """
     Fetch option chain for the given Groww slug.
@@ -216,16 +219,28 @@ def fetch_option_chain(
     lot_size: int = int(aggregated.get("lotSize") or lot_size or meta.get("lot_size") or (20 if "sensex" in slug else 65))
 
     # ── Rows ───────────────────────────────────────────────────────────────
-    # Pre-filter contracts around ATM before parsing to minimize processing time
-    if strikes_above_below is not None and strikes_above_below > 0 and underlying_price > 0 and len(contracts) > strikes_above_below * 2:
-        contracts.sort(key=lambda c: int(c.get("strikePrice", 0)))
-        atm_idx = min(
-            range(len(contracts)),
-            key=lambda i: abs((int(contracts[i].get("strikePrice", 0)) // 100) - underlying_price)
-        )
-        start_idx = max(0, atm_idx - strikes_above_below)
-        end_idx = min(len(contracts), atm_idx + strikes_above_below + 1)
-        contracts = contracts[start_idx:end_idx]
+    # Limit live quote refreshes to the ATM window plus currently held strikes.
+    if not underlying_price and spot_price:
+        try:
+            underlying_price = float(spot_price)
+        except (TypeError, ValueError):
+            pass
+    if contracts and (only_extra_strikes or (strikes_above_below is not None and strikes_above_below > 0)):
+        strikes = sorted({int(c.get("strikePrice", 0) or 0) // 100 for c in contracts})
+        strikes = [strike for strike in strikes if strike > 0]
+        extras = set()
+        for value in extra_strikes or []:
+            try:
+                extras.add(int(float(str(value).replace(",", "").replace("₹", "").strip())))
+            except (TypeError, ValueError):
+                continue
+        selected = set(extras)
+        if not only_extra_strikes and strikes:
+            center = underlying_price or float(strikes[len(strikes) // 2])
+            atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - center))
+            count = max(0, int(strikes_above_below or 0))
+            selected.update(strikes[max(0, atm_idx-count):min(len(strikes), atm_idx+count+1)])
+        contracts = [c for c in contracts if int(c.get("strikePrice", 0) or 0) // 100 in selected]
 
     if commodity and contracts:
         _refresh_commodity_live_prices(contracts, url, timeout)
@@ -271,17 +286,6 @@ def fetch_option_chain(
 
     # Sort rows by numeric strike ascending
     rows.sort(key=lambda r: float(r["strike"]) if str(r.get("strike", "")).replace(".", "", 1).isdigit() else 0.0)
-
-    # Filter to 10 strikes above and 10 strikes below ATM strike
-    if strikes_above_below is not None and strikes_above_below > 0 and underlying_price > 0 and rows:
-        atm_idx = min(
-            range(len(rows)),
-            key=lambda i: abs(float(rows[i]["strike"]) - underlying_price)
-            if str(rows[i].get("strike", "")).replace(".", "", 1).isdigit() else float("inf")
-        )
-        start_idx = max(0, atm_idx - strikes_above_below)
-        end_idx = min(len(rows), atm_idx + strikes_above_below + 1)
-        rows = rows[start_idx:end_idx]
 
     log.info(
         "Fetched %d %s contracts (around ATM). Spot=%.2f Expiry=%s",

@@ -65,6 +65,7 @@ lock = threading.RLock()
 state: dict[str, Any] = {"running": False, "scanning": False, "last_update": None, "rows": [], "error": None,
                          "option_chain_rows": [],
                          "option_chain_complete": False,
+                         "full_chain_expiries": {},
                          "underlying_prices": {},
                          "underlying_details": {},
                          "last_option_prices": {},
@@ -133,7 +134,9 @@ DEFAULT_TRADING_SETTINGS = {
     "pair_history_window_seconds": 900,
     "auto_entry_confirmation_seconds": 3,
     "minimum_trade_hold_seconds": 10,
+    "live_strikes_each_side": 3,
 }
+ALLOWED_LIVE_STRIKE_WINDOWS = {1, 2, 3, 4, 5, 7, 10}
 
 
 def load_workloads() -> dict[str, dict[str, bool]]:
@@ -167,6 +170,8 @@ def load_trading_settings() -> dict[str, int]:
             allowed = ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS
         elif key == "minimum_trade_hold_seconds":
             allowed = ALLOWED_MINIMUM_HOLD_SECONDS
+        elif key == "live_strikes_each_side":
+            allowed = ALLOWED_LIVE_STRIKE_WINDOWS
         result[key] = value if value in allowed else default
     return result
 
@@ -188,6 +193,8 @@ def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
             allowed = ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS
         elif key == "minimum_trade_hold_seconds":
             allowed = ALLOWED_MINIMUM_HOLD_SECONDS
+        elif key == "live_strikes_each_side":
+            allowed = ALLOWED_LIVE_STRIKE_WINDOWS
         result[key] = value if value in allowed else default
     with lock:
         trading_settings = result
@@ -291,7 +298,9 @@ def valid_url(value: str) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
-def extract_rows(index: dict[str, Any]) -> list[dict[str, Any]]:
+def extract_rows(index: dict[str, Any], strikes_above_below: Optional[int] = None,
+                 extra_strikes: Optional[list[str]] = None,
+                 only_extra_strikes: bool = False) -> list[dict[str, Any]]:
     """Fetch option chain rows for a configured index.
 
     For Groww option URLs we use groww_scraper which parses the
@@ -314,16 +323,15 @@ def extract_rows(index: dict[str, Any]) -> list[dict[str, Any]]:
                     configured_expiry = None
             except ValueError:
                 configured_expiry = None
-        # Position PnL cards need the entire expiry chain, including strikes
-        # outside the main terminal's compact ATM window.
-        limit_atm = None
         try:
             result = _groww_scraper.fetch_option_chain(
-                slug, session=_groww_session, strikes_above_below=limit_atm,
+                slug, session=_groww_session, strikes_above_below=strikes_above_below,
                 expiry=configured_expiry,
                 commodity=is_commodity,
                 exclude_illiquid=bool(index.get("exclude_illiquid", False)),
                 lot_size=index.get("lot_size"),
+                extra_strikes=extra_strikes, only_extra_strikes=only_extra_strikes,
+                spot_price=state.get("underlying_prices", {}).get(name),
             )
         except Exception as exc:
             raise RuntimeError(f"{name}: Groww scraper failed -- {exc}") from exc
@@ -372,7 +380,9 @@ def extract_rows(index: dict[str, Any]) -> list[dict[str, Any]]:
 
     # -- Legacy CSS-selector scraper ------------------------------------------
     if index.get("browser_rendered"):
-        return extract_rendered_option_chain(index)
+        return filter_live_strike_rows(extract_rendered_option_chain(index),
+                                       state.get("underlying_prices", {}).get(name, 0),
+                                       strikes_above_below, extra_strikes, only_extra_strikes)
     if not valid_url(url):
         raise ValueError(f"{name}: enter a valid http(s) URL")
     response = requests.get(url, timeout=15, headers={"User-Agent": "TradeXOptionsDashboard/1.0"})
@@ -410,28 +420,40 @@ def extract_rows(index: dict[str, Any]) -> list[dict[str, Any]]:
         if row["strike"] or row["call"] or row["put"]:
             result.append(row)
 
-    if not configured_strikes and result:
-        spot_val = state.get("underlying_prices", {}).get(name) or 0
-        if spot_val:
-            try:
-                spot_float = float(spot_val)
-                valid = []
-                for r in result:
-                    try:
-                        s_val = float(str(r.get("strike", "")).replace(",", "").replace("₹", "").strip())
-                        valid.append((s_val, r))
-                    except (ValueError, TypeError):
-                        continue
-                if valid:
-                    valid.sort(key=lambda x: x[0])
-                    atm_idx = min(range(len(valid)), key=lambda i: abs(valid[i][0] - spot_float))
-                    start = max(0, atm_idx - 10)
-                    end = min(len(valid), atm_idx + 11)
-                    result = [item[1] for item in valid[start:end]]
-            except Exception:
-                pass
+    return filter_live_strike_rows(result, state.get("underlying_prices", {}).get(name, 0),
+                                   strikes_above_below, extra_strikes, only_extra_strikes)
 
-    return result
+
+def filter_live_strike_rows(rows: list[dict[str, Any]], spot: Any,
+                            strikes_above_below: Optional[int],
+                            extra_strikes: Optional[list[str]] = None,
+                            only_extra_strikes: bool = False) -> list[dict[str, Any]]:
+    if strikes_above_below is None and not only_extra_strikes:
+        return rows
+    valid = []
+    for row in rows:
+        try:
+            valid.append((float(str(row.get("strike", "")).replace(",", "").replace("₹", "").strip()), row))
+        except (ValueError, TypeError):
+            continue
+    strikes = sorted({strike for strike, _ in valid})
+    selected = set()
+    for raw in extra_strikes or []:
+        try:
+            selected.add(float(str(raw).replace(",", "").replace("₹", "").strip()))
+        except (ValueError, TypeError):
+            pass
+    if not only_extra_strikes and strikes:
+        try:
+            center = float(spot or 0)
+        except (ValueError, TypeError):
+            center = 0
+        if center <= 0:
+            center = strikes[len(strikes) // 2]
+        atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - center))
+        count = max(0, int(strikes_above_below or 0))
+        selected.update(strikes[max(0, atm_idx-count):min(len(strikes), atm_idx+count+1)])
+    return [row for strike, row in valid if strike in selected]
 
 
 def extract_rendered_option_chain(index: dict[str, Any]) -> list[dict[str, Any]]:
@@ -763,6 +785,8 @@ def poll_once() -> None:
     snapshot_time = datetime.now().astimezone().strftime("%Y-%m-%d %I:%M %p")
     log_event("Live scan started")
     indices = active_market_indices()
+    with lock:
+        strikes_each_side = int(trading_settings.get("live_strikes_each_side", 3))
     if not indices:
         with lock:
             state.update(rows=[], option_chain_rows=[], underlying_prices={}, underlying_details={},
@@ -771,21 +795,18 @@ def poll_once() -> None:
 
     def fetch_one_index(idx: dict[str, Any]):
         try:
-            return idx, extract_rows(idx), None
+            # Every live scan reads only the configured ATM window. Position
+            # legs outside this window are not fetched.
+            return idx, extract_rows(idx, strikes_above_below=strikes_each_side), None
         except Exception as exc:
             return idx, [], exc
 
-    if len(indices) > 1:
-        with ThreadPoolExecutor(max_workers=min(4, len(indices))) as executor:
-            fetched_batches = list(executor.map(fetch_one_index, indices))
-    else:
-        fetched_batches = [fetch_one_index(idx) for idx in indices]
-
-    for index, rows, exc in fetched_batches:
+    def process_batch(index: dict[str, Any], rows: list[dict[str, Any]], exc: Optional[Exception]) -> None:
+        nonlocal source_row_count
         if exc is not None:
             errors.append(str(exc))
             log_event(f"{index.get('name', 'Index')} scan failed: {exc}", "error")
-            continue
+            return
         try:
             state["scan_stage"] = f"Processing {index.get('name', 'index')}"
             for quote in rows:
@@ -797,17 +818,38 @@ def poll_once() -> None:
             source_row_count += len(rows)
             selected = {exact_strike(str(s)) for s in index.get("strikes", []) if str(s).strip()}
             expiry = str(index.get("selected_expiry", "")).strip()
+            market_history = []
+            market_found = []
             for row in rows:
                 if expiry and row["expiry"].strip() != expiry:
                     continue
                 historical_row = {**row, "snapshot_time": snapshot_time}
                 history_found.append(historical_row)
+                market_history.append(historical_row)
                 if selected and exact_strike(row["strike"]) not in selected:
                     continue
                 found.append(historical_row)
+                market_found.append(historical_row)
+            # Publish a completed market batch immediately; a slow response
+            # from another market no longer holds these prices back.
+            market_name = str(index.get("name", "")).strip().upper()
+            with lock:
+                state["rows"] = [row for row in state.get("rows", [])
+                                 if str(row.get("index", "")).strip().upper() != market_name] + market_found
+                state["option_chain_rows"] = [row for row in state.get("option_chain_rows", [])
+                                               if str(row.get("index", "")).strip().upper() != market_name] + market_history
+                state["last_update"] = datetime.now(timezone.utc).isoformat()
         except Exception as exc:
             errors.append(str(exc))
             log_event(f"{index.get('name', 'Index')} scan failed: {exc}", "error")
+
+    if len(indices) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(indices))) as executor:
+            futures = [executor.submit(fetch_one_index, idx) for idx in indices]
+            for future in as_completed(futures):
+                process_batch(*future.result())
+    else:
+        process_batch(*fetch_one_index(indices[0]))
     # This destination is dedicated to SENSEX. Other configured indices may
     # still appear on the dashboard, but must never be appended to this sheet.
     sensex_history = [row for row in history_found
@@ -835,7 +877,8 @@ def poll_once() -> None:
         if found or not errors:
             state["rows"] = found
             state["option_chain_rows"] = history_found
-            state["option_chain_complete"] = True
+            state["full_chain_expiries"] = {}
+            state["option_chain_complete"] = False
             state["last_update"] = datetime.now(timezone.utc).isoformat()
             save_last_snapshot(state["rows"], state.get("underlying_prices", {}), state["last_update"], state.get("option_chain_rows", []))
         state["last_attempt"] = datetime.now(timezone.utc).isoformat()
@@ -1134,25 +1177,15 @@ def poll_loop() -> None:
                         with lock:
                             state["scanning"] = False
                             state["scan_stage"] = "Refreshing MCX options (market open)"
-                        quote_interval = max(2.0, min(10.0, float(config.get("refresh_seconds", 2.0))))
-                        refresh_event.wait(quote_interval)
+                        # No deliberate quote interval while the MCX session is open;
+                        # the next scan starts as soon as this fetch completes.
                     else:
-                        refresh_event.wait(30)
+                        # Keep the live feed polling immediately when the scraper
+                        # is enabled, even outside the standard market windows.
+                        pass
                     refresh_event.clear()
                     continue
-                # Scan on configured refresh interval (sub-second or live cadence) while market window is open
-                scan_interval = max(0.1, float(config.get("refresh_seconds", 0.5)))
-                if last_scan_started and not force_scan_event.is_set():
-                    remaining = scan_interval - (time.monotonic() - last_scan_started)
-                    if remaining > 0:
-                        refresh_event.wait(remaining)
-                        refresh_event.clear()
-                        with lock:
-                            enabled = scraping_enabled
-                        if not enabled:
-                            continue
-                        if not force_scan_event.is_set() and time.monotonic() - last_scan_started < scan_interval:
-                            continue
+                # No configured delay between scans while the main market is open.
                 force_scan_event.clear()
                 last_scan_started = time.monotonic()
                 with lock:
@@ -1275,9 +1308,11 @@ def home():
 
 @app.get("/favicon.ico")
 def favicon():
-    # The dashboard has no custom icon; return an empty success response instead
-    # of a noisy 404 in the browser console.
-    return "", 204
+    from flask import Response
+    icon = PROJECT_ROOT / "static" / "images" / "tradex-pro-favicon-32.png"
+    if not icon.is_file():
+        return "", 404
+    return Response(icon.read_bytes(), mimetype="image/png", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/chart")
@@ -1294,9 +1329,10 @@ def serve_static(filename: str):
     if not str(target).startswith(str(base_static)) or not target.is_file():
         from flask import Response
         return Response("Not Found", status=404, mimetype="text/plain")
-    mime = "text/css" if filename.endswith(".css") else "application/javascript" if filename.endswith(".js") else "text/plain"
+    import mimetypes
+    mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     from flask import Response
-    return Response(target.read_text(encoding="utf-8"), mimetype=mime)
+    return Response(target.read_bytes(), mimetype=mime)
 
 
 @app.get("/api/ta/market")
@@ -1644,6 +1680,7 @@ def save_last_snapshot(rows: list[dict[str, Any]], underlying_prices: dict[str, 
             "rows": rows,
             "option_chain_rows": option_chain_rows or rows,
             "option_chain_complete": bool(state.get("option_chain_complete", False)),
+            "full_chain_expiries": state.get("full_chain_expiries", {}),
             "underlying_prices": underlying_prices,
             "underlying_details": state.get("underlying_details", {}),
             "last_update": timestamp
@@ -1681,6 +1718,7 @@ def get_state():
         result["trading_settings"] = dict(trading_settings)
         result["midpoint_alerts"] = dict(midpoint_alerts)
     result["refresh_seconds"] = float(config.get("refresh_seconds", 2.0))
+    result["live_strikes_each_side"] = int(trading_settings.get("live_strikes_each_side", 3))
     # Full chains are fetched on demand by each Portfolio PnL card. Keep the
     # fast dashboard polling payload compact.
     result.pop("option_chain_rows", None)
@@ -1692,7 +1730,7 @@ def get_state():
     with lock:
         result["enabled"] = scraping_enabled
         # If live rows or spot quotes are not yet available, fallback to the last available snapshot
-        if scraping_enabled and (not result.get("rows") or len(result.get("rows", [])) < 5):
+        if scraping_enabled and not result.get("rows"):
             cached = load_last_snapshot()
             if cached:
                 result["rows"] = cached.get("rows", [])
@@ -1775,16 +1813,21 @@ def get_full_option_chain():
     with lock:
         rows = state.get("option_chain_rows") or []
         timestamp = state.get("last_update")
-        complete = bool(state.get("option_chain_complete", False))
+        complete_expiries = dict(state.get("full_chain_expiries") or {})
     if not rows:
         cached = load_last_snapshot() or {}
         rows = cached.get("option_chain_rows") or cached.get("rows") or []
         timestamp = timestamp or cached.get("last_update")
-        complete = bool(cached.get("option_chain_complete", False))
-    selected = [row for row in rows if str(row.get("index", "")).strip().upper() == index
-                and (not expiry or str(row.get("expiry", "")).strip() == expiry)]
+        complete_expiries = cached.get("full_chain_expiries") or {}
+    market_rows = [row for row in rows if str(row.get("index", "")).strip().upper() == index
+                   and (not expiry or str(row.get("expiry", "")).strip() == expiry)]
+    raw_spot = state.get("underlying_prices", {}).get(index, 0)
+    if isinstance(raw_spot, dict):
+        raw_spot = raw_spot.get("price", raw_spot.get("ltp", 0))
+    selected = filter_live_strike_rows(market_rows, raw_spot, int(trading_settings.get("live_strikes_each_side", 3)))
+    full_expiries = set(str(x) for x in complete_expiries.get(index, []))
     response = jsonify(index=index, expiry=expiry, rows=selected, last_update=timestamp,
-                       count=len(selected), full_chain=complete)
+                       count=len(selected), full_chain=(expiry in full_expiries if expiry else bool(full_expiries)))
     response.headers["Access-Control-Allow-Origin"] = "*"
     return response
 

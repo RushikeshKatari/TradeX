@@ -172,7 +172,7 @@ function resetWorkloadPolling() {
   const marketDataActive = tradeXWorkloads.sections.terminal || tradeXWorkloads.sections.pnl;
   // Poll market snapshots often enough for live quotes while leaving time for
   // the option-chain and PnL views to paint smoothly between updates.
-  workloadPollTimer = setInterval(poll, marketDataActive && scrapingOn ? 1500 : 5000);
+  workloadPollTimer = setInterval(poll, marketDataActive && scrapingOn ? 250 : 5000);
 }
 
 function updatePairAlertCooldownButtons() {
@@ -2446,7 +2446,7 @@ function pnlFullChainKey(position) {
 function pnlQuoteIsLive(observedAt = '') {
   if (latestState?.enabled !== true) return false;
   const updatedAt = Date.parse(observedAt || latestState?.last_update || '');
-  const maxAgeMs = Math.max(30_000, (Number(cfg?.refresh_seconds) || 5) * 3_000);
+  const maxAgeMs = Math.max(5_000, (Number(cfg?.refresh_seconds) || 1) * 3_000);
   return Number.isFinite(updatedAt) && Date.now() - updatedAt <= maxAgeMs;
 }
 
@@ -2461,13 +2461,18 @@ async function ensurePnlFullChain(position) {
   const key = pnlFullChainKey(position);
   const cached = pnlFullChainCache.get(key);
   const currentSnapshot = latestState?.last_update || '';
-  if (cached && cached.lastUpdate === currentSnapshot) return;
+  const activeRows = (latestState?.rows || []).filter(row => String(row.index || '').toUpperCase() === String(position.index).toUpperCase()
+    && (!position.expiry || String(row.expiry) === String(position.expiry)));
+  const centerStrike = pnlAtmStrike(position, activeRows);
+  const strikeRange = Math.max(1, Number(latestState?.trading_settings?.live_strikes_each_side) || 3);
+  if (cached && cached.centerStrike === centerStrike && cached.strikeRange === strikeRange) return;
   if (pnlFullChainLoading.has(key)) return;
   pnlFullChainLoading.add(key);
   try {
     const query = new URLSearchParams({ index: String(position.index), expiry: String(position.expiry || '') });
     const result = await api(`/api/option-chain?${query.toString()}`);
-    pnlFullChainCache.set(key, { rows: result.rows || [], lastUpdate: result.last_update || currentSnapshot, fullChain: !!result.full_chain });
+    pnlFullChainCache.set(key, { rows: result.rows || [], lastUpdate: result.last_update || currentSnapshot,
+      fullChain: !!result.full_chain, centerStrike, strikeRange });
     renderPnl(false);
   } catch (error) {
     console.warn(`Could not load the full ${position.index} option chain:`, error);
@@ -2481,7 +2486,7 @@ function pnlQuote(position, strike, side) {
   const field = side === 'CE' ? 'call' : 'put';
   const posIdx = String(position.index || '').toUpperCase();
   const fullRows = pnlFullChainCache.get(pnlFullChainKey(position))?.rows || [];
-  const rows = [...fullRows, ...(latestState?.rows || [])];
+  const rows = [...(latestState?.rows || []), ...fullRows];
   const row = rows.find(x => String(x.index || '').toUpperCase() === posIdx
     && (!position.expiry || String(x.expiry) === String(position.expiry))
     && Number(x.strike) === Number(strike)
@@ -2501,6 +2506,14 @@ function pnlQuote(position, strike, side) {
 
 function pnlRowQuote(position, row, side) {
   const field = side === 'CE' ? 'call' : 'put';
+  const liveRow = (latestState?.rows || []).find(candidate => String(candidate.index || '').toUpperCase() === String(position.index || '').toUpperCase()
+    && (!position.expiry || String(candidate.expiry) === String(position.expiry))
+    && Number(candidate.strike) === Number(row?.strike)
+    && pnlNumber(candidate[field]) > 0);
+  if (liveRow) {
+    const observedAt = latestState?.last_update || '';
+    return { price: pnlNumber(liveRow[field]), live: pnlQuoteIsLive(observedAt), observedAt };
+  }
   const price = pnlNumber(row?.[field]);
   if (price > 0) {
     const observedAt = pnlQuoteTimestamp(position, row);
@@ -2797,8 +2810,8 @@ function renderStrategyPackPanel(p) {
       </td>
     </tr>`;
 
-  // Keep every invested strike in the matrix even when the live feed omits
-  // that strike (for example during a partial refresh or on a different expiry).
+  // Keep every invested strike in the compact ATM window even when the live
+  // feed omits it during a partial refresh.
   const chainStrikeSet = new Set(chainRows.map(r => Number(r.strike)));
   legsData.forEach(leg => {
     const strike = Number(leg.strike);
@@ -2810,8 +2823,10 @@ function renderStrategyPackPanel(p) {
   chainRows.sort((a, b) => Number(a.strike) - Number(b.strike));
 
   const query = (pnlChainFilter[p.id] || '').trim().toLowerCase();
+  const liveStrikesEachSide = Math.max(1, Number(latestState?.trading_settings?.live_strikes_each_side) || 3);
 
-  // Position cards intentionally show every strike in the selected expiry.
+  // The server returns the nearest three listed strikes on either side of ATM;
+  // invested strikes are added above even when they sit outside that window.
   const visibleChainRows = chainRows;
 
   const totalChainLen = chainRows ? chainRows.length : 0;
@@ -2820,7 +2835,7 @@ function renderStrategyPackPanel(p) {
 
   const filterInput = `
     <div style="margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
-      <div style="font-size: 12px; font-weight: 700; color: #38bdf8;">📊 Option Chain · ${pnlQuoteIsLive() ? '<span style="color:#10b981">LIVE</span>' : '<span style="color:#fbbf24">LAST QUOTE</span>'} · ${esc(p.expiry || 'Latest')}<small style="display:block;margin-top:3px;color:var(--text-dim);font-weight:500;">Centers on current price once per hour · spot divider floats between strikes</small>${fullChain && !fullChain.fullChain ? '<small style="display:block;margin-top:3px;color:#fbbf24;font-weight:500;">Cached subset shown · turn on backend scraping to load all strikes</small>' : ''}</div>
+      <div style="font-size: 12px; font-weight: 700; color: #38bdf8;">📊 Option Chain · ${pnlQuoteIsLive() ? '<span style="color:#10b981">LIVE</span>' : '<span style="color:#fbbf24">LAST QUOTE</span>'} · ${esc(p.expiry || 'Latest')}<small style="display:block;margin-top:3px;color:var(--text-dim);font-weight:500;">Live prices: ±${liveStrikesEachSide} listed strikes around ATM · recenters once per hour</small></div>
       <div style="display: flex; align-items: center; gap: 8px;">
         <span style="font-size: 10px; color: var(--text-dim);">${shownLen} of ${totalChainLen} strikes</span>
         <input type="text" placeholder="Filter strikes…" value="${esc(query)}"
@@ -4343,7 +4358,7 @@ async function poll() {
 
     // Top Bar Counts
     const contractCount = document.getElementById('topContractCount');
-    if (contractCount) contractCount.textContent = `${s.rows?.length || 0} contracts (ATM ±10)`;
+    if (contractCount) contractCount.textContent = `${s.rows?.length || 0} live strikes (ATM ±${s.live_strikes_each_side || 3})`;
 
     const lastSyncEl = document.getElementById('topLastSync');
     if (lastSyncEl) {
