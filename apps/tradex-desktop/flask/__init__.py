@@ -1,6 +1,7 @@
 # Minimal Flask stub for the project
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs
@@ -10,6 +11,25 @@ def _parse_query(qs: str) -> dict[str, Any]:
         return {}
     parsed = parse_qs(qs, keep_blank_values=True)
     return {k: v[0] if len(v) == 1 else v for k, v in parsed.items()}
+
+
+def _match_route(rule: str, path: str) -> Optional[dict[str, str]]:
+    """Match literal routes and Flask-style path parameters."""
+    if rule == path:
+        return {}
+    parts = []
+    cursor = 0
+    for match in re.finditer(r"<(?:(path):)?([A-Za-z_]\w*)>", rule):
+        parts.append(re.escape(rule[cursor:match.start()]))
+        converter, name = match.groups()
+        capture = ".+" if converter == "path" else "[^/]+"
+        parts.append(f"(?P<{name}>{capture})")
+        cursor = match.end()
+    if not parts:
+        return None
+    parts.append(re.escape(rule[cursor:]))
+    matched = re.fullmatch("".join(parts), path)
+    return matched.groupdict() if matched else None
 
 class Response:
     def __init__(self, response="", status=200, headers=None, mimetype=None):
@@ -108,15 +128,10 @@ class Flask:
             req_methods = opts.get("methods", ["GET"])
             if method not in req_methods:
                 continue
-            if rule == path:
-                res = handler()
+            params = _match_route(rule, path)
+            if params is not None:
+                res = handler(**params)
                 break
-            elif "<path:" in rule:
-                prefix = rule.split("<path:")[0]
-                if path.startswith(prefix):
-                    param = path[len(prefix):]
-                    res = handler(param)
-                    break
         else:
             start_response("404 Not Found", [("Content-Type", "text/plain")])
             return [b"Not Found"]
@@ -127,7 +142,8 @@ class Flask:
             body, code = res, 200
 
         if isinstance(body, Response):
-            status_str = f"{body.status_code} OK" if body.status_code == 200 else f"{body.status_code} Error"
+            body.status_code = code
+            status_str = f"{code} OK" if code == 200 else f"{code} Error"
             headers = [("Content-Type", body.mimetype or "text/plain")]
             for k, v in body.headers.items():
                 headers.append((k, v))
@@ -156,15 +172,12 @@ class Flask:
                 for b in flask_app.before_request_funcs:
                     b()
                 for rule, handler, opts in flask_app.routes:
-                    if rule == req_path:
-                        res = handler()
+                    if method not in opts.get("methods", ["GET"]):
+                        continue
+                    params = _match_route(rule, req_path)
+                    if params is not None:
+                        res = handler(**params)
                         break
-                    elif "<path:" in rule:
-                        prefix = rule.split("<path:")[0]
-                        if req_path.startswith(prefix):
-                            param = req_path[len(prefix):]
-                            res = handler(param)
-                            break
                 else:
                     return Response("Not Found", status=404)
 
@@ -175,6 +188,7 @@ class Flask:
                 if isinstance(body, dict):
                     return Response(response=json.dumps(body), status=code, mimetype="application/json")
                 if isinstance(body, Response):
+                    body.status_code = code
                     return body
                 return Response(response=str(body), status=code)
 
@@ -183,6 +197,9 @@ class Flask:
 
             def get(self, path, headers=None):
                 return self._handle(path, method="GET")
+
+            def delete(self, path, headers=None):
+                return self._handle(path, method="DELETE")
         return TestClient()
 
 

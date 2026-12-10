@@ -3618,14 +3618,17 @@ async function deleteClosedTrade(encodedId) {
   const positionId = decodeURIComponent(String(encodedId || ''));
   if (!positionId || !window.confirm('Delete this closed trade from local history? This cannot be undone.')) return;
   try {
-    await fetch(`/api/trades/closed/${encodeURIComponent(positionId)}`, { method: 'DELETE' }).then(async response => {
-      const body = await response.json();
+    await fetch(`/api/trades/closed/${encodeURIComponent(positionId)}`, { method: 'DELETE', cache: 'no-store' }).then(async response => {
+      const contentType = response.headers.get('content-type') || '';
+      const body = contentType.includes('application/json')
+        ? await response.json()
+        : { error: (await response.text()).trim() || `HTTP ${response.status}` };
       if (!response.ok) throw new Error(body.error || 'Delete failed');
       return body;
     });
     closedPnlTrades = closedPnlTrades.filter(trade => String(trade.position_id || trade.position?.id) !== positionId);
     renderClosedTrades();
-    updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
+    updatePnlSummary(realizedPnlTotal() + lastPortfolioUnrealized, openCapitalTotal(), pnlPositions.length, 0);
     renderPairs();
     showToast('Trade removed from local history.', 'success');
   } catch (err) {
