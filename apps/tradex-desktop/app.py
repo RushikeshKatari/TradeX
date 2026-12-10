@@ -186,23 +186,6 @@ trading_settings = load_trading_settings()
 
 
 def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
-def load_telegram_settings() -> dict[str, Any]:
-    defaults = {"enabled": False, "bot_token": "", "bot_user_id": "", "chat_id": ""}
-    try:
-        saved = json.loads(TELEGRAM_SETTINGS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    return {
-        "enabled": bool(saved.get("enabled", False)),
-        "bot_token": str(saved.get("bot_token", defaults["bot_token"])).strip(),
-        "bot_user_id": str(saved.get("bot_user_id", defaults["bot_user_id"])).strip(),
-        "chat_id": str(saved.get("chat_id", defaults["chat_id"])).strip(),
-    }
-
-
-telegram_settings = load_telegram_settings()
-
-
     global trading_settings
     incoming = data if isinstance(data, dict) else {}
     result = {}
@@ -226,6 +209,23 @@ telegram_settings = load_telegram_settings()
         except OSError as exc:
             log_event(f"Could not save trading settings: {exc}", "error")
     return dict(trading_settings)
+
+
+def load_telegram_settings() -> dict[str, Any]:
+    defaults = {"enabled": False, "bot_token": "", "bot_user_id": "", "chat_id": ""}
+    try:
+        saved = json.loads(TELEGRAM_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {
+        "enabled": bool(saved.get("enabled", False)),
+        "bot_token": str(saved.get("bot_token", defaults["bot_token"])).strip(),
+        "bot_user_id": str(saved.get("bot_user_id", defaults["bot_user_id"])).strip(),
+        "chat_id": str(saved.get("chat_id", defaults["chat_id"])).strip(),
+    }
+
+
+telegram_settings = load_telegram_settings()
 
 DEFAULT_MIDPOINT_ALERTS = {"enabled": True, "below": 20.0, "above": 30.0, "sound": "chime"}
 MIDPOINT_ALERTS_PATH = DATA_DIR / "midpoint_alerts.json"
