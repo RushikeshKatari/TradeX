@@ -115,22 +115,36 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sheets": {"enabled": False, "spreadsheet_id": "", "credentials_file": "", "worksheet": "Options"},
 }
 
+BUILTIN_CRUDE_MINI = {
+    "category": "commodity", "name": "CRUDEOILM", "display_name": "Crude Oil Mini",
+    "lot_size": 10, "url": "https://groww.in/commodities/options/mcx_crudeoilm",
+    "selected_expiry": "", "exclude_illiquid": True, "browser_rendered": False,
+    "strikes": [], "selectors": {},
+}
+
 
 def load_config() -> dict[str, Any]:
     if CONFIG_PATH.exists():
         try:
             data = json.loads(CONFIG_PATH.read_text())
-            return {**DEFAULT_CONFIG, **data, "sheets": {**DEFAULT_CONFIG["sheets"], **data.get("sheets", {})}}
+            merged = {**DEFAULT_CONFIG, **data, "sheets": {**DEFAULT_CONFIG["sheets"], **data.get("sheets", {})}}
+            indices = list(merged.get("indices") or [])
+            if not any(str(item.get("name", "")).upper() == "CRUDEOILM" for item in indices):
+                indices.append(dict(BUILTIN_CRUDE_MINI))
+            merged["indices"] = indices
+            return merged
         except (ValueError, OSError):
             pass
-    return json.loads(json.dumps(DEFAULT_CONFIG))
+    result = json.loads(json.dumps(DEFAULT_CONFIG))
+    result["indices"] = [dict(BUILTIN_CRUDE_MINI)]
+    return result
 
 
 config = load_config()
 
 DEFAULT_WORKLOADS = {
     "sections": {"terminal": False, "pnl": False, "technical": False, "gold_liquidity": False},
-    "instruments": {"NIFTY": False, "SENSEX": False, "GOLDM": False, "SILVERM": False},
+    "instruments": {"NIFTY": False, "SENSEX": False, "GOLDM": False, "SILVERM": False, "CRUDEOILM": False},
 }
 WORKLOADS_PATH = DATA_DIR / "workloads.json"
 TRADING_SETTINGS_PATH = DATA_DIR / "trading_settings.json"
@@ -189,14 +203,21 @@ trading_settings = load_trading_settings()
 
 
 def load_telegram_settings() -> dict[str, Any]:
+    allowed_intervals = (3, 5, 10, 15, 30, 45, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400)
     defaults = {
         "enabled": False, "bot_token": "", "bot_user_id": "", "chat_id": "",
-        "live_scan_updates_enabled": False, "live_scan_interval_minutes": 15, "live_scan_chat_id": "",
+        "live_scan_updates_enabled": False, "live_scan_interval_seconds": 900,
+        "live_scan_interval_minutes": 15, "live_scan_chat_id": "",
     }
     try:
         saved = json.loads(TELEGRAM_SETTINGS_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
+    try:
+        raw_seconds = int(saved.get("live_scan_interval_seconds", int(saved.get("live_scan_interval_minutes", 15) or 15) * 60))
+    except (TypeError, ValueError):
+        raw_seconds = 900
+    interval_seconds = min(allowed_intervals, key=lambda value: abs(value - raw_seconds))
     return {
         "enabled": bool(saved.get("enabled", False)),
         "bot_token": str(saved.get("bot_token", defaults["bot_token"])).strip(),
@@ -204,7 +225,8 @@ def load_telegram_settings() -> dict[str, Any]:
         "chat_id": str(saved.get("chat_id", defaults["chat_id"])).strip(),
         "live_scan_chat_id": str(saved.get("live_scan_chat_id", "")).strip(),
         "live_scan_updates_enabled": bool(saved.get("live_scan_updates_enabled", defaults["live_scan_updates_enabled"])),
-        "live_scan_interval_minutes": min(240, max(1, int(saved.get("live_scan_interval_minutes", defaults["live_scan_interval_minutes"]) or 15))),
+        "live_scan_interval_seconds": interval_seconds,
+        "live_scan_interval_minutes": max(1, (interval_seconds + 59) // 60),
     }
 
 
@@ -1595,6 +1617,7 @@ def _public_telegram_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "chat_id": str(settings.get("chat_id", "")),
         "live_scan_chat_id": str(settings.get("live_scan_chat_id", "")),
         "live_scan_updates_enabled": bool(settings.get("live_scan_updates_enabled")),
+        "live_scan_interval_seconds": int(settings.get("live_scan_interval_seconds", int(settings.get("live_scan_interval_minutes", 15)) * 60)),
         "live_scan_interval_minutes": int(settings.get("live_scan_interval_minutes", 15)),
     }
 
@@ -1618,11 +1641,14 @@ def update_telegram_settings():
         updated["chat_id"] = str(incoming.get("chat_id", updated["chat_id"])).strip()
         updated["live_scan_chat_id"] = str(incoming.get("live_scan_chat_id", updated.get("live_scan_chat_id", ""))).strip()
         updated["live_scan_updates_enabled"] = bool(incoming.get("live_scan_updates_enabled", updated.get("live_scan_updates_enabled", False)))
+        allowed_intervals = (3, 5, 10, 15, 30, 45, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400)
         try:
-            interval = int(incoming.get("live_scan_interval_minutes", updated.get("live_scan_interval_minutes", 15)))
+            raw_interval = int(incoming["live_scan_interval_seconds"]) if "live_scan_interval_seconds" in incoming else int(incoming.get("live_scan_interval_minutes", updated.get("live_scan_interval_minutes", 15))) * 60
         except (TypeError, ValueError):
-            interval = int(updated.get("live_scan_interval_minutes", 15))
-        updated["live_scan_interval_minutes"] = min(240, max(1, interval))
+            raw_interval = int(updated.get("live_scan_interval_seconds", 900))
+        interval_seconds = min(allowed_intervals, key=lambda value: abs(value - raw_interval))
+        updated["live_scan_interval_seconds"] = interval_seconds
+        updated["live_scan_interval_minutes"] = max(1, (interval_seconds + 59) // 60)
         if incoming.get("clear_token"):
             updated["bot_token"] = ""
         elif str(incoming.get("bot_token", "")).strip():
@@ -1699,7 +1725,7 @@ def _notify_telegram_live_scan() -> None:
     if not token or not chat_id:
         return
     now = time.monotonic()
-    interval_seconds = int(settings.get("live_scan_interval_minutes", 15)) * 60
+    interval_seconds = int(settings.get("live_scan_interval_seconds", int(settings.get("live_scan_interval_minutes", 15)) * 60))
     if not _last_telegram_live_scan_sent and now - _telegram_live_scan_started_at < interval_seconds:
         return
     if _last_telegram_live_scan_sent and now - _last_telegram_live_scan_sent < interval_seconds:
@@ -1866,6 +1892,35 @@ def send_telegram_test_card():
     except Exception as exc:
         return jsonify(error=str(exc)), 502
     return jsonify(ok=True, bot=bot_name)
+
+
+@app.post("/api/telegram/test-live-update")
+def send_telegram_live_update_test():
+    with lock:
+        settings = dict(telegram_settings)
+        scraping = bool(scraping_enabled)
+        stage = str(state.get("scan_stage") or ("Updating live market data" if scraping else "Scraping is off"))
+    token = str(settings.get("bot_token", ""))
+    bot_identity = str(settings.get("bot_user_id", ""))
+    chat_id = str(settings.get("live_scan_chat_id") or settings.get("chat_id", ""))
+    if not token or not bot_identity or not chat_id:
+        return jsonify(error="Enter the bot token, bot username or ID, and destination chat ID first."), 400
+    try:
+        bot = _telegram_get_me(token, bot_identity)
+        interval_seconds = int(settings.get("live_scan_interval_seconds", int(settings.get("live_scan_interval_minutes", 15)) * 60))
+        interval = f"{interval_seconds} seconds" if interval_seconds < 60 else f"{interval_seconds // 60} minute(s)"
+        sent_at = datetime.now().astimezone().strftime("%d %b %Y %I:%M:%S %p %Z")
+        message = (
+            "TradeX live update test ✅\n"
+            "Telegram delivery is working.\n"
+            f"Scraper: {'ON' if scraping else 'OFF'} · {stage}\n"
+            f"Periodic update interval: {interval}\n"
+            f"Sent: {sent_at}"
+        )
+        _send_telegram_message(token, chat_id, message)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 502
+    return jsonify(ok=True, bot=str(bot.get("username") or bot.get("id") or "Telegram bot"))
 
 
 @app.get("/api/midpoint-alerts")

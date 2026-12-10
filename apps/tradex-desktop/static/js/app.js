@@ -10,7 +10,7 @@ let latestState = null;
 let scraperAppConnected = false;
 let tradeXWorkloads = {
   sections: { terminal: false, pnl: false, technical: false, gold_liquidity: false },
-  instruments: { NIFTY: false, SENSEX: false, GOLDM: false, SILVERM: false }
+  instruments: { NIFTY: false, SENSEX: false, GOLDM: false, SILVERM: false, CRUDEOILM: false }
 };
 let workloadSaveBusy = false;
 let workloadPollTimer = null;
@@ -19,6 +19,7 @@ let currentLogLevel = 'all';
 let paperAccountBalance = 100000;
 let pairRequirementHistory = null;
 let pairRequirementHistorySaveTimer = null;
+let recentPairRequirementTracking = null;
 let recommendedPairCooldownState = null;
 let recommendedPairSignatureReady = false;
 let pairAlertConfigs = null;
@@ -50,6 +51,17 @@ function getPairHistoryWindowSeconds() {
   const value = Number(latestState?.trading_settings?.pair_history_window_seconds
     ?? localStorage.getItem('tradex.pairHistoryWindowSeconds'));
   return TRADE_SETTING_WINDOWS.includes(value) ? value : 900;
+}
+
+function getPairRequirementHistoryWindowSeconds() {
+  const selectedWindow = getPairHistoryWindowSeconds();
+  const cooldown = getRecommendedPairCooldownState();
+  const lastSwitchAt = Number(cooldown.lastSwitchAt || cooldown.changedAt) || 0;
+  const strikeSetChangedRecently = lastSwitchAt > 0 && Date.now() - lastSwitchAt <= 15 * 60 * 1000;
+  // During fast strike changes, keep a 30-minute reference envelope even when
+  // the selected auto-trade observation window is shorter. The current quote
+  // is always included alongside the persisted samples.
+  return strikeSetChangedRecently ? Math.max(selectedWindow, 1800) : selectedWindow;
 }
 
 function tradeWindowLabel(seconds) {
@@ -381,7 +393,8 @@ function selectPairIndex(name) {
 function setBudgetPreset(amt) {
   const budgetInput = document.getElementById('pairBudget');
   if (budgetInput) {
-    const selected = Math.max(0, Number(amt) || 0);
+    const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+    const selected = Math.min(available, Math.max(0, Number(amt) || 0));
     budgetInput.value = selected;
     budgetInput.dataset.userSet = 'true';
     const typedBudget = document.getElementById('pairBudgetNumber');
@@ -396,12 +409,12 @@ function setPairBudgetCustom(input) {
   if (!input || input.value === '') return;
   const requested = Number(input.value);
   if (!Number.isFinite(requested)) return;
-  const selected = Math.min(100000000, Math.max(0, requested));
+  const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+  const selected = Math.min(available, 100000000, Math.max(0, requested));
   const slider = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
-  const available = Math.max(0, paperAvailableBalance());
   if (slider) {
-    slider.max = String(Math.max(100000, available, selected));
+    slider.max = String(Math.max(1, available));
     slider.value = String(selected);
     slider.dataset.userSet = 'true';
   }
@@ -412,6 +425,137 @@ function setPairBudgetCustom(input) {
 
 function pairLotStorageKey(index, expiry, callStrike, putStrike) {
   return `tradex.pairLots.${String(index).toUpperCase()}.${expiry}.${callStrike}.${putStrike}`;
+}
+
+function persistPairRequirementHistory() {
+  if (pairRequirementHistorySaveTimer) {
+    clearTimeout(pairRequirementHistorySaveTimer);
+    pairRequirementHistorySaveTimer = null;
+  }
+  if (!pairRequirementHistory) return;
+  const historyCutoff = Date.now() - 4 * 60 * 60 * 1000;
+  const entries = Object.entries(pairRequirementHistory)
+    .map(([entryKey, value]) => [entryKey, {
+      ...value,
+      samples: Array.isArray(value?.samples) ? value.samples.filter(sample => Number(sample?.[0]) >= historyCutoff) : []
+    }])
+    .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
+    // Keep the full four-hour sample window for recently observed pairs while
+    // leaving room under Chrome's per-origin localStorage quota.
+    .slice(0, 80);
+  pairRequirementHistory = Object.fromEntries(entries);
+  try {
+    localStorage.setItem('tradex.pairRequirementHistory', JSON.stringify(pairRequirementHistory));
+  } catch (error) {
+    console.warn('Could not persist TradeX pair requirement history.', error);
+  }
+}
+
+window.addEventListener('pagehide', persistPairRequirementHistory);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') persistPairRequirementHistory();
+});
+
+function getRecentPairRequirementTracking() {
+  if (!recentPairRequirementTracking) {
+    try {
+      const saved = JSON.parse(localStorage.getItem('tradex.recentPairRequirementTracking') || 'null');
+      recentPairRequirementTracking = saved && typeof saved === 'object'
+        ? { activeKeys: Array.isArray(saved.activeKeys) ? saved.activeKeys : [], records: saved.records && typeof saved.records === 'object' ? saved.records : {} }
+        : { activeKeys: [], records: {} };
+    } catch (_) {
+      recentPairRequirementTracking = { activeKeys: [], records: {} };
+    }
+  }
+  return recentPairRequirementTracking;
+}
+
+function updateRecentPairRequirementTracking(activePairs) {
+  if (latestState?.enabled !== true || latestState?.is_cached === true) return;
+  const now = Date.now();
+  const tracking = getRecentPairRequirementTracking();
+  const nextPairs = new Map((activePairs || []).map(pair => [pair.key, pair]));
+  const nextKeys = [...nextPairs.keys()];
+  const nextKeySet = new Set(nextKeys);
+  let changed = JSON.stringify(tracking.activeKeys) !== JSON.stringify(nextKeys);
+
+  for (const key of tracking.activeKeys) {
+    if (nextKeySet.has(key)) continue;
+    const record = tracking.records[key];
+    if (record) {
+      record.active = false;
+      record.expiresAt = now + 30 * 60 * 1000;
+      record.lastRecommendedAt = now;
+      changed = true;
+    }
+  }
+  for (const [key, pair] of nextPairs) {
+    const previous = tracking.records[key];
+    if (!previous || previous.active !== true) {
+      tracking.records[key] = {
+        ...pair,
+        active: true,
+        startedAt: previous?.startedAt || now,
+        expiresAt: now + 30 * 60 * 1000,
+        lastRecommendedAt: now
+      };
+      changed = true;
+    } else {
+      // Keep the selected lots and contract metadata current without writing
+      // localStorage again on every quote poll.
+      if (previous.callLots !== pair.callLots || previous.putLots !== pair.putLots || previous.lotSize !== pair.lotSize) {
+        tracking.records[key] = { ...previous, ...pair, active: true };
+        changed = true;
+      }
+    }
+  }
+
+  tracking.activeKeys = nextKeys;
+  for (const [key, record] of Object.entries(tracking.records)) {
+    if (record.active !== true && Number(record.expiresAt) <= now) {
+      delete tracking.records[key];
+      changed = true;
+    }
+  }
+  const boundedRecords = Object.entries(tracking.records)
+    .sort((a, b) => Number(b[1]?.lastRecommendedAt || b[1]?.startedAt || 0) - Number(a[1]?.lastRecommendedAt || a[1]?.startedAt || 0))
+    .slice(0, 120);
+  if (boundedRecords.length !== Object.keys(tracking.records).length) changed = true;
+  tracking.records = Object.fromEntries(boundedRecords);
+  if (changed) {
+    try { localStorage.setItem('tradex.recentPairRequirementTracking', JSON.stringify(tracking)); }
+    catch (error) { console.warn('Could not persist recent pair requirement trackers.', error); }
+  }
+  recentPairRequirementTracking = tracking;
+}
+
+function sampleRecentPairRequirementTracking(state) {
+  if (state?.enabled !== true || state?.is_cached === true || tradeXWorkloads.sections.terminal !== true) return;
+  const tracking = getRecentPairRequirementTracking();
+  const now = Date.now();
+  const rows = Array.isArray(state.rows) ? state.rows : [];
+  let pruned = false;
+  for (const [key, pair] of Object.entries(tracking.records)) {
+    if (pair.active !== true && Number(pair.expiresAt) <= now) {
+      delete tracking.records[key];
+      pruned = true;
+      continue;
+    }
+    const callRow = rows.find(row => String(row.index || '').toUpperCase() === String(pair.index || '').toUpperCase()
+      && String(row.expiry || '') === String(pair.expiry || '') && Number(row.strike) === Number(pair.ce));
+    const putRow = rows.find(row => String(row.index || '').toUpperCase() === String(pair.index || '').toUpperCase()
+      && String(row.expiry || '') === String(pair.expiry || '') && Number(row.strike) === Number(pair.pe));
+    const callPrice = Number(callRow?.call);
+    const putPrice = Number(putRow?.put);
+    if (!(callPrice > 0 && putPrice > 0)) continue;
+    const lots = Number(pair.callLots) * callPrice + Number(pair.putLots) * putPrice;
+    const requirement = lots * Number(pair.lotSize);
+    if (Number.isFinite(requirement) && requirement > 0) observePairRequirement(key, requirement);
+  }
+  if (pruned) {
+    try { localStorage.setItem('tradex.recentPairRequirementTracking', JSON.stringify(tracking)); }
+    catch (error) { console.warn('Could not persist pruned pair requirement trackers.', error); }
+  }
 }
 
 function observePairRequirement(key, currentRequirement) {
@@ -446,7 +590,7 @@ function observePairRequirement(key, currentRequirement) {
   }
   const retentionCutoff = now - maxStoredWindowMs;
   samples = samples.filter(sample => sample[0] >= retentionCutoff);
-  const selectedWindowMs = getPairHistoryWindowSeconds() * 1000;
+  const selectedWindowMs = getPairRequirementHistoryWindowSeconds() * 1000;
   const selectedCutoff = now - selectedWindowMs;
   const selectedSamples = samples.filter(sample => sample[0] >= selectedCutoff);
   const observation = {
@@ -471,17 +615,7 @@ function observePairRequirement(key, currentRequirement) {
     pairRequirementHistory[key] = observation;
     if (!pairRequirementHistorySaveTimer) {
       pairRequirementHistorySaveTimer = setTimeout(() => {
-        const historyCutoff = Date.now() - 4 * 60 * 60 * 1000;
-        const entries = Object.entries(pairRequirementHistory)
-          .map(([entryKey, value]) => [entryKey, {
-            ...value,
-            samples: Array.isArray(value?.samples) ? value.samples.filter(sample => Number(sample?.[0]) >= historyCutoff) : []
-          }])
-          .sort((a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0))
-          .slice(0, 200);
-        pairRequirementHistory = Object.fromEntries(entries);
-        try { localStorage.setItem('tradex.pairRequirementHistory', JSON.stringify(pairRequirementHistory)); } catch (_) {}
-        pairRequirementHistorySaveTimer = null;
+        persistPairRequirementHistory();
       }, 300);
     }
   }
@@ -528,16 +662,49 @@ function updateRecommendedPairCooldown(pairs, index, expiry) {
   const previous = getRecommendedPairCooldownState();
   const now = Date.now();
   const cooldownSeconds = getAutoTradeCooldownSeconds();
-  let next = previous;
-  if (previous.signature === null) {
-    next = { signature, changedAt: now, cooldownSeconds, until: now + cooldownSeconds * 1000 };
-    showToast(`Recommendations loaded. Auto-entry is observing prices and requirements for ${tradeWindowLabel(cooldownSeconds)}.`, 'info');
-  } else if (previous.signature !== signature) {
-    next = { signature, changedAt: now, cooldownSeconds, until: now + cooldownSeconds * 1000 };
-    showToast(`Recommended pairs changed. Auto-entry is observing prices and requirements for ${tradeWindowLabel(cooldownSeconds)}.`, 'info');
-  } else if (Number(previous.cooldownSeconds) !== cooldownSeconds) {
-    const changedAt = Number(previous.changedAt) || now;
-    next = { ...previous, cooldownSeconds, changedAt, until: changedAt + cooldownSeconds * 1000 };
+  const states = previous.states && typeof previous.states === 'object' ? { ...previous.states } : {};
+  // Migrate the previous single-timer format so returning to its current pair
+  // set can reuse the original deadline after this update.
+  if (previous.signature && !states[previous.signature]) {
+    states[previous.signature] = {
+      changedAt: Number(previous.changedAt) || now,
+      until: Number(previous.until) || now,
+      cooldownSeconds: Number(previous.cooldownSeconds) || cooldownSeconds,
+      lastSeenAt: Number(previous.changedAt) || now
+    };
+  }
+
+  const isNewSignature = previous.signature !== signature;
+  const saved = states[signature];
+  let pairState;
+  if (!saved) {
+    pairState = { changedAt: now, cooldownSeconds, until: now + cooldownSeconds * 1000 };
+  } else {
+    const changedAt = Number(saved.changedAt) || now;
+    const savedCooldown = Number(saved.cooldownSeconds) || cooldownSeconds;
+    const until = savedCooldown === cooldownSeconds
+      ? Number(saved.until) || changedAt + cooldownSeconds * 1000
+      : changedAt + cooldownSeconds * 1000;
+    pairState = { changedAt, cooldownSeconds, until };
+  }
+  states[signature] = { ...pairState, lastSeenAt: now };
+
+  // Bound this small cooldown registry independently of the larger rolling
+  // requirement history. Only the most recently active 200 strike sets matter.
+  const boundedStates = Object.fromEntries(Object.entries(states)
+    .sort((a, b) => Number(b[1]?.lastSeenAt || 0) - Number(a[1]?.lastSeenAt || 0))
+    .slice(0, 200));
+  const lastSwitchAt = isNewSignature
+    ? now
+    : Number(previous.lastSwitchAt || previous.changedAt) || now;
+  const next = { signature, ...pairState, lastSwitchAt, states: boundedStates };
+  if (isNewSignature) {
+    const returning = !!saved;
+    showToast(returning
+      ? (pairState.until > now
+        ? `Recommended pairs returned. Resuming their existing observation timer (${Math.ceil((pairState.until - now) / 60000)} min left).`
+        : 'Recommended pairs returned. Their observation period is complete; auto-entry can resume.')
+      : `Recommended pairs changed. Auto-entry is observing prices and requirements for ${tradeWindowLabel(cooldownSeconds)}.`, 'info');
   }
   recommendedPairCooldownState = next;
   recommendedPairSignatureReady = true;
@@ -592,14 +759,18 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
   activePairAlertKey = decodeURIComponent(encodedKey || '');
   activePairAlertContext = { index: decodeURIComponent(encodedIndex || ''), expiry: decodeURIComponent(encodedExpiry || ''), ce, pe, cp, pp, callLots, putLots, lotSize };
   const settings = getPairAlertConfigs()[activePairAlertKey] || {};
+  const hasSavedAutoEntryDiscount = settings.autoEntryDiscount != null;
+  const hasSavedTarget = settings.targetProfit != null;
+  const hasSavedStop = settings.stopLoss != null;
+  const hasSavedAlarmThreshold = settings.discountThreshold != null;
   document.getElementById('pairAlertContract').textContent = decodeURIComponent(encodedLabel || 'Configure alerts for this pair');
   document.getElementById('pairAutoEnterEnabled').checked = settings.autoEnter === true;
-  document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? '';
-  document.getElementById('pairAutoEntryDiscountMode').value = settings.autoEntryDiscountMode === 'percent' ? 'percent' : 'amount';
-  document.getElementById('pairAutoTarget').value = settings.targetProfit ?? '';
-  document.getElementById('pairAutoTargetMode').value = settings.targetProfitMode === 'percent' ? 'percent' : 'amount';
-  document.getElementById('pairAutoStop').value = settings.stopLoss ?? '';
-  document.getElementById('pairAutoStopMode').value = settings.stopLossMode === 'percent' ? 'percent' : 'amount';
+  document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? 80;
+  document.getElementById('pairAutoEntryDiscountMode').value = settings.autoEntryDiscountMode === 'percent' || !hasSavedAutoEntryDiscount ? 'percent' : 'amount';
+  document.getElementById('pairAutoTarget').value = settings.targetProfit ?? 0.3;
+  document.getElementById('pairAutoTargetMode').value = settings.targetProfitMode === 'percent' || !hasSavedTarget ? 'percent' : 'amount';
+  document.getElementById('pairAutoStop').value = settings.stopLoss ?? 0.6;
+  document.getElementById('pairAutoStopMode').value = settings.stopLossMode === 'percent' || !hasSavedStop ? 'percent' : 'amount';
   const hasOpenPosition = activePairAlertContext && hasOpenPairPosition(activePairAlertContext);
   const cooldownRemaining = Math.max(0, Number(getRecommendedPairCooldownState().until) - Date.now());
   document.getElementById('pairAutoEntryStatus').textContent = settings.autoEntryBlocked
@@ -614,8 +785,8 @@ function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedEx
         ? `Observing recommendation prices and saving requirement history. Auto-entry resumes in about ${Math.ceil(cooldownRemaining / 60000)} minutes.`
         : '');
   document.getElementById('pairDiscountAlarmEnabled').checked = settings.alarmEnabled === true;
-  document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? '';
-  document.getElementById('pairDiscountThresholdMode').value = settings.discountThresholdMode === 'percent' ? 'percent' : 'amount';
+  document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? 80;
+  document.getElementById('pairDiscountThresholdMode').value = settings.discountThresholdMode === 'percent' || !hasSavedAlarmThreshold ? 'percent' : 'amount';
   document.getElementById('pairAlertError').textContent = '';
   togglePairAutoEnterFields();
   togglePairDiscountFields();
@@ -956,9 +1127,22 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
       call: Number(recommendedCallLots) || 1,
       put: Number(recommendedPutLots) || 1
     };
-    current[side] = Math.max(1, Math.min(999, Math.floor(Number(current[side]) || 1) + Number(delta)));
-    localStorage.setItem(key, JSON.stringify(current));
+    const nextLots = Math.max(1, Math.min(999, Math.floor(Number(current[side]) || 1) + Number(delta)));
     const alertKey = decodeURIComponent(encodedAlertKey || '');
+    const [indexName, expiry, callStrike, putStrike] = alertKey.split('|');
+    const rows = latestState?.rows || [];
+    const callPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(callStrike))?.call) || 0;
+    const putPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(putStrike))?.put) || 0;
+    const lot = Number(lotSize) || 1;
+    const budget = getPairRecommendationBudget(paperAvailableBalance());
+    const nextCost = ((side === 'call' ? nextLots : current.call) * callPrice
+      + (side === 'put' ? nextLots : current.put) * putPrice) * lot;
+    if (Number(delta) > 0 && callPrice > 0 && putPrice > 0 && nextCost > budget + 0.005) {
+      showToast(`That adjustment needs ₹${formatMoney(nextCost)}; the pair budget is ₹${formatMoney(budget)} based on available funds.`, 'error');
+      return;
+    }
+    current[side] = nextLots;
+    localStorage.setItem(key, JSON.stringify(current));
     const alertSettings = getPairAlertConfigs()[alertKey];
     if (alertSettings) {
       alertSettings.callLots = current.call;
@@ -991,31 +1175,26 @@ function getLatestExpiry(indexName, rows) {
 }
 
 function updateTerminalBalanceDisplay() {
-  const available = paperAvailableBalance();
+  const available = Math.max(0, Number(paperAvailableBalance()) || 0);
   const budgetInput = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
-  const availableFunds = Math.max(0, available);
-  let recommendationBudget = Number(budgetInput?.value);
-  if (!Number.isFinite(recommendationBudget) || recommendationBudget < 0) recommendationBudget = availableFunds;
+  let recommendationBudget = Number(typedBudget?.value ?? budgetInput?.value);
+  if (!Number.isFinite(recommendationBudget) || recommendationBudget < 0) recommendationBudget = available;
+  recommendationBudget = Math.min(recommendationBudget, available);
   if (budgetInput) {
-    if (budgetInput.dataset.userSet !== 'true') {
-      recommendationBudget = Math.floor(availableFunds);
-      budgetInput.value = String(recommendationBudget);
-    }
-    budgetInput.max = String(Math.max(1, 100000000, availableFunds, recommendationBudget));
+    if (budgetInput.dataset.userSet !== 'true') recommendationBudget = available;
+    budgetInput.max = String(Math.max(1, available));
+    budgetInput.value = String(recommendationBudget);
     budgetInput.disabled = false;
   }
   if (typedBudget) {
-    if (typedBudget.dataset.userSet !== 'true') typedBudget.value = String(Math.floor(availableFunds));
-    typedBudget.max = '100000000';
+    if (typedBudget.dataset.userSet !== 'true') recommendationBudget = available;
+    typedBudget.value = String(recommendationBudget);
+    typedBudget.max = String(available);
     typedBudget.disabled = false;
   }
-  if (budgetInput) {
-    if (typedBudget) budgetInput.value = typedBudget.value;
-    budgetInput.max = String(Math.max(100000, availableFunds, Number(budgetInput.value) || 0));
-  }
   const budgetMaximum = document.getElementById('pairBudgetMaximum');
-  if (budgetMaximum) budgetMaximum.textContent = formatMoney(availableFunds);
+  if (budgetMaximum) budgetMaximum.textContent = formatMoney(available);
 }
 
 let entryAlertAudioContext = null;
@@ -1298,49 +1477,20 @@ function makeGrowUrl(indexConfig, expiry, strike, side, rows) {
 
 function findAffordableLots(cp, pp, lot, budget) {
   if (cp <= 0 || pp <= 0 || lot <= 0 || budget <= 0) return null;
-  const maxLots = Math.min(80, Math.floor(budget / (Math.min(cp, pp) * lot)));
-  if (maxLots < 1) return null;
-
-  let best = null;
-
-  // Search for optimal (cl, pl) that satisfies the 1:1.3 budget allocation rule:
-  // 1. Total cost <= budget
-  // 2. Capital ratio between Call and Put <= 1.35 (covers 1:1.3 allocation with live market skew rounding)
-  // 3. Maximizes capital utilization
-  for (let cl = 1; cl <= maxLots; cl++) {
-    for (let pl = 1; pl <= maxLots; pl++) {
-      const callInvest = cl * cp * lot;
-      const putInvest = pl * pp * lot;
-      const cost = callInvest + putInvest;
-      if (cost > budget) continue;
-
-      const maxCap = Math.max(callInvest, putInvest);
-      const minCap = Math.min(callInvest, putInvest);
-      const capRatio = maxCap / minCap;
-      if (capRatio > 1.35) continue;
-
-      const lotRatio = Math.max(cl, pl) / Math.min(cl, pl);
-
-      if (!best || cost > best.cost || (cost === best.cost && capRatio < best.capRatio)) {
-        best = { cl, pl, cost, callInvest, putInvest, capRatio, lotRatio };
-      }
-    }
-  }
-
-  // If no lot combination achieved <= 1.35, check if 1 lot each fits budget and skew <= 1.40
-  if (!best) {
-    const cost1 = (cp + pp) * lot;
-    if (cost1 <= budget) {
-      const maxCap = Math.max(cp * lot, pp * lot);
-      const minCap = Math.min(cp * lot, pp * lot);
-      const capRatio = maxCap / minCap;
-      if (capRatio <= 1.40) {
-        best = { cl: 1, pl: 1, cost: cost1, callInvest: cp * lot, putInvest: pp * lot, capRatio, lotRatio: 1 };
-      }
-    }
-  }
-
-  return best;
+  const costPerEqualLot = (cp + pp) * lot;
+  const lots = Math.min(80, Math.floor((budget + 0.005) / costPerEqualLot));
+  if (lots < 1) return null;
+  const callInvest = lots * cp * lot;
+  const putInvest = lots * pp * lot;
+  return {
+    cl: lots,
+    pl: lots,
+    cost: callInvest + putInvest,
+    callInvest,
+    putInvest,
+    capRatio: Math.max(callInvest, putInvest) / Math.min(callInvest, putInvest),
+    lotRatio: 1
+  };
 }
 
 function renderPairs() {
@@ -1364,7 +1514,7 @@ function renderPairs() {
   // Backend Lot Size logic (No UI input needed)
   const isSensex = name.toUpperCase() === 'SENSEX';
   const isCommodity = idxConfig.category === 'commodity';
-  const lot = Number(latestState?.market_lot_sizes?.[name] || idxConfig.lot_size) || (isSensex ? 20 : (name === 'GOLDM' ? 10 : (name === 'SILVERM' ? 5 : 65)));
+  const lot = Number(latestState?.market_lot_sizes?.[name] || idxConfig.lot_size) || (isSensex ? 20 : (name === 'GOLDM' ? 10 : (name === 'SILVERM' ? 5 : (name === 'CRUDEOILM' ? 10 : 65))));
   let interval = isSensex ? 100 : 50;
 
   // Automatically resolve latest expiry from rows (No UI input needed)
@@ -1424,7 +1574,7 @@ function renderPairs() {
   const availableStrikes = Array.from(new Set(indexRows.map(r => Number(r.strike)).filter(n => n > 0))).sort((a, b) => a - b);
   const availableFunds = Math.max(0, paperAvailableBalance());
   const enteredBudget = Number(document.getElementById('pairBudget')?.value);
-  const budget = Number.isFinite(enteredBudget) ? Math.max(0, enteredBudget) : availableFunds;
+  const budget = Number.isFinite(enteredBudget) ? Math.min(availableFunds, Math.max(0, enteredBudget)) : availableFunds;
   if (isCommodity && availableStrikes.length > 1) {
     const counts = new Map();
     for (let i = 1; i < availableStrikes.length; i++) {
@@ -1600,6 +1750,7 @@ function renderPairs() {
       && String(row.expiry || '') === String(expiry));
   if (hasResolvedLiveRecommendations) updateRecommendedPairCooldown(pairsToRender, name, expiry);
   const out = [];
+  const activeRequirementPairs = [];
 
   for (const p of pairsToRender) {
     const ce = p.ce;
@@ -1610,8 +1761,13 @@ function renderPairs() {
     const crow = p.crow;
     const prow = p.prow;
     const lotSelection = getPairLotSelection(name, expiry, ce, pe, best.cl, best.pl);
-    const callLots = lotSelection.call;
-    const putLots = lotSelection.put;
+    let callLots = lotSelection.call;
+    let putLots = lotSelection.put;
+    if ((callLots * cp + putLots * pp) * lot > budget + 0.005) {
+      callLots = best.cl;
+      putLots = best.pl;
+      localStorage.setItem(lotSelection.key, JSON.stringify({ call: callLots, put: putLots }));
+    }
     const callInvest = callLots * cp * lot;
     const putInvest = putLots * pp * lot;
     const adjustedCost = callInvest + putInvest;
@@ -1621,6 +1777,11 @@ function renderPairs() {
     const encodedLotsKey = encodeURIComponent(lotSelection.key);
     const currentRequiredBudget = adjustedCost;
     const requirementHistoryKey = `${String(name).toUpperCase()}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lot}`;
+    activeRequirementPairs.push({
+      key: requirementHistoryKey,
+      index: String(name).toUpperCase(), expiry, ce, pe,
+      callLots, putLots, lotSize: lot
+    });
     const requirementHistory = observePairRequirement(requirementHistoryKey, currentRequiredBudget);
     const maxRequiredBudget = requirementHistory.max;
     const leastRequiredBudget = requirementHistory.least;
@@ -1629,7 +1790,10 @@ function renderPairs() {
     const discountPercent = maxDiscount > 0
       ? Math.max(0, (discount / maxDiscount) * 100)
       : 0;
-    const pairHistoryWindowLabel = tradeWindowLabel(getPairHistoryWindowSeconds());
+    const configuredHistoryWindow = getPairHistoryWindowSeconds();
+    const effectiveHistoryWindow = getPairRequirementHistoryWindowSeconds();
+    const pairHistoryWindowLabel = tradeWindowLabel(effectiveHistoryWindow);
+    const pairHistoryWindowNote = effectiveHistoryWindow > configuredHistoryWindow ? ' · fast-strike reference' : '';
     const budgetRange = maxRequiredBudget - leastRequiredBudget;
     const markerPct = budgetRange > 0
       ? Math.max(0, Math.min(100, ((maxRequiredBudget - currentRequiredBudget) / budgetRange) * 100))
@@ -1738,7 +1902,7 @@ function renderPairs() {
         <!-- 4. Total Capital -->
         <td onmouseenter="event.stopPropagation(); highlightChainStrikes(${ce}, ${pe})">
           <div style="font-weight: 800; font-size: 16px; color: ${withinBudget ? 'var(--primary)' : 'var(--danger)'}; margin-bottom: 4px; font-family: 'JetBrains Mono', monospace;">₹${formatMoney(adjustedCost)}</div>
-          <div style="font-size: 11px; color: ${withinBudget ? 'var(--text-muted)' : 'var(--danger)'};">${budget > 0 ? Math.round((adjustedCost / budget) * 100) : '—'}% of entered budget${!withinRecommendationBudget ? ' · over budget' : (!withinAvailableFunds ? ' · insufficient balance' : '')}</div>
+          <div style="font-size: 11px; color: ${withinBudget ? 'var(--text-muted)' : 'var(--danger)'};">${budget > 0 ? Math.round((adjustedCost / budget) * 100) : '—'}% of selected budget${!withinRecommendationBudget ? ' · over budget' : (!withinAvailableFunds ? ' · insufficient balance' : '')}</div>
           <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${callLots + putLots} lots total · <span style="color: var(--success); font-weight: 700;">Ratio 1:${(putLots / callLots).toFixed(2)}</span></div>
         </td>
 
@@ -1781,7 +1945,7 @@ function renderPairs() {
       <tr class="pair-live-price-row">
         <td colspan="5">
           <div class="pair-live-price-band">
-            <div class="pair-price-band-labels"><span>Max requirement · last ${pairHistoryWindowLabel} <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement · last ${pairHistoryWindowLabel} <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
+            <div class="pair-price-band-labels"><span>Max requirement · last ${pairHistoryWindowLabel}${pairHistoryWindowNote} <strong>₹${formatMoney(maxRequiredBudget)}</strong></span><span>Least requirement · last ${pairHistoryWindowLabel}${pairHistoryWindowNote} <strong>₹${formatMoney(leastRequiredBudget)}</strong></span></div>
             <div class="pair-price-band-track" aria-label="Current required budget compared with maximum and least requirements">
               <div class="pair-price-band-fill"></div>
               <span class="pair-price-band-marker" style="left:${markerPct}%"></span>
@@ -1798,6 +1962,8 @@ function renderPairs() {
     `);
   }
 
+  if (hasResolvedLiveRecommendations) updateRecentPairRequirementTracking(activeRequirementPairs);
+
   if (tbody) {
     if (out.length) {
       tbody.innerHTML = out.join('');
@@ -1807,8 +1973,8 @@ function renderPairs() {
       const suggested = Math.ceil(minRequiredBudget / 5000) * 5000;
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 32px 20px;">
         <div style="color: #fbbf24; font-weight: 700; margin-bottom: 8px;">No pair fits the entered recommendation budget of ₹${formatMoney(budget)}</div>
-        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available paper balance: ₹${formatMoney(availableFunds)}. Increasing the recommendation budget shows pairs; Add to Position P&amp;L stays disabled unless balance covers them.</div>
-        ${budget < minRequiredBudget ? `<button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set recommendation budget to ₹${suggested.toLocaleString()}</button>` : ''}
+        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available paper balance: ₹${formatMoney(availableFunds)}. Recommendations are limited to available funds.</div>
+        ${budget < minRequiredBudget && suggested <= availableFunds ? `<button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set recommendation budget to ₹${suggested.toLocaleString()}</button>` : ''}
       </td></tr>`;
     } else {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 24px; color: var(--text-muted);">No matching pairs found. Adjust budget or switch index above.</td></tr>`;
@@ -2288,7 +2454,7 @@ function renderOptionsChain() {
 
     const ceUrl = fixGrowwUrl(r.groww_ce_url || r.chart_urls?.CE || makeGrowUrl(idxConfig, r.expiry, strike, 'CE', rows));
     const peUrl = fixGrowwUrl(r.groww_pe_url || r.chart_urls?.PE || makeGrowUrl(idxConfig, r.expiry, strike, 'PE', rows));
-    const lotSize = Number(latestState?.market_lot_sizes?.[name] || idxConfig.lot_size) || (name.toUpperCase() === 'SENSEX' ? 20 : (name.toUpperCase() === 'GOLDM' ? 100 : (name.toUpperCase() === 'SILVERM' ? 5 : 65)));
+    const lotSize = Number(latestState?.market_lot_sizes?.[name] || idxConfig.lot_size) || (name.toUpperCase() === 'SENSEX' ? 20 : (name.toUpperCase() === 'GOLDM' ? 100 : (name.toUpperCase() === 'SILVERM' ? 5 : (name.toUpperCase() === 'CRUDEOILM' ? 10 : 65))));
     const ceAction = Number(r.call) > 0 ? `onclick="openQuickTradeEntry('${encodeURIComponent(name)}','${encodeURIComponent(r.expiry || '')}',${strike},'CE',${Number(r.call)},${lotSize},'${encodeURIComponent(ceUrl)}')"` : '';
     const peAction = Number(r.put) > 0 ? `onclick="openQuickTradeEntry('${encodeURIComponent(name)}','${encodeURIComponent(r.expiry || '')}',${strike},'PE',${Number(r.put)},${lotSize},'${encodeURIComponent(peUrl)}')"` : '';
 
@@ -3404,9 +3570,10 @@ function paperAvailableBalance() {
 function getPairRecommendationBudget(available = paperAvailableBalance()) {
   const input = document.getElementById('pairBudget');
   const raw = String(input?.value ?? '').trim();
-  if (!raw) return Math.max(0, Number(available) || 0);
+  const availableFunds = Math.max(0, Number(available) || 0);
+  if (!raw) return availableFunds;
   const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? value : Math.max(0, Number(available) || 0);
+  return Number.isFinite(value) && value >= 0 ? Math.min(value, availableFunds) : availableFunds;
 }
 
 let portfolioChartRange = ['1H', '1D', '1W', '1M', 'ALL'].includes(localStorage.getItem('tradex.portfolioPnlRange'))
@@ -3724,7 +3891,12 @@ async function exitPnlPosition(id, options = {}) {
     localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
     renderPnl();
     renderClosedTrades();
-    renderPairs();
+    await loadPaperAccount();
+    // A closed trade changes realized P&L and therefore available paper funds.
+    // Recompute recommendations using the full updated balance and return to
+    // Terminal & Pairs after every manual or automatic exit.
+    setBudgetPreset(paperAvailableBalance());
+    showPageTab('terminal');
     showToast('Paper trade exited and saved to local trade history.', 'success');
   } catch (err) {
     showToast(`Could not save exit: ${err.message}`, 'error');
@@ -4149,7 +4321,7 @@ async function saveIndexForm() {
     browser_rendered: document.getElementById('idxBrowserRendered').checked,
     row_selector: val('idxRowSelector'),
     exclude_illiquid: editingIndex >= 0 ? !!cfg.indices[editingIndex].exclude_illiquid : false,
-    lot_size: editingIndex >= 0 ? Number(cfg.indices[editingIndex].lot_size) || (val('idxName').toUpperCase() === 'SENSEX' ? 20 : 65) : (val('idxCategory') === 'commodity' ? (val('idxName').toUpperCase() === 'GOLDM' ? 100 : (val('idxName').toUpperCase() === 'SILVERM' ? 5 : 1)) : (val('idxName').toUpperCase() === 'SENSEX' ? 20 : 65)),
+    lot_size: editingIndex >= 0 ? Number(cfg.indices[editingIndex].lot_size) || (val('idxName').toUpperCase() === 'SENSEX' ? 20 : 65) : (val('idxCategory') === 'commodity' ? (val('idxName').toUpperCase() === 'GOLDM' ? 100 : (val('idxName').toUpperCase() === 'SILVERM' ? 5 : (val('idxName').toUpperCase() === 'CRUDEOILM' ? 10 : 1))) : (val('idxName').toUpperCase() === 'SENSEX' ? 20 : 65)),
     selectors: {
       expiry: val('selExpiry'),
       strike: val('selStrike'),
@@ -4435,6 +4607,7 @@ async function poll() {
       renderLogs();
     }
     evaluateConfiguredPairAlerts(s);
+    sampleRecentPairRequirementTracking(s);
 
     const bannerStatus = document.getElementById('scraperBannerStatus');
     if (bannerStatus) {

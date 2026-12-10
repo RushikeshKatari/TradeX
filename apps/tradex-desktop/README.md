@@ -1,6 +1,6 @@
 # TradeX Universal Options Chain Scraper
 
-A local dashboard for equity and commodity option chains, selecting exact strikes and expiries, and optionally publishing matches to Google Sheets. The built-in markets are NIFTY and SENSEX under Equity, plus Gold Mini and Silver Mini under Commodity.
+A local dashboard for equity and commodity option chains, selecting exact strikes and expiries, and optionally publishing matches to Google Sheets. The built-in markets are NIFTY and SENSEX under Equity, plus Gold Mini, Silver Mini, and Crude Oil Mini under Commodity.
 
 The supplied TradeX logo appears in the dashboard and as the macOS app and Windows shortcut icon. Its source and generated icons are kept under `assets/`; run `python generate_logo_assets.py` after replacing the source image to regenerate them.
 
@@ -33,11 +33,11 @@ Open the **Gold Liquidity** tab beside Technical Analysis for historical gold-ma
 
 ## Data workload switches
 
-The dashboard’s **Data Workloads** controls separately enable Terminal &amp; Pairs, Position PnL, Technical Analysis, and Gold Liquidity. NIFTY, SENSEX, Gold Mini, and Silver Mini each have their own market switch. These switches start off, so the master backend toggle does not start any market scanner until you choose a section and market. Only enabled instruments are scanned and shown, while disabled Position PnL holdings stay saved locally and reappear when their instrument is enabled. The native app’s main backend switch remains the master control for the scraper service. Workload selections persist in the local TradeX data directory.
+The dashboard’s **Data Workloads** controls separately enable Terminal &amp; Pairs, Position PnL, Technical Analysis, and Gold Liquidity. NIFTY, SENSEX, Gold Mini, Silver Mini, and Crude Oil Mini each have their own market switch. These switches start off, so the master backend toggle does not start any market scanner until you choose a section and market. Only enabled instruments are scanned and shown, while disabled Position PnL holdings stay saved locally and reappear when their instrument is enabled. The native app’s main backend switch remains the master control for the scraper service. Workload selections persist in the local TradeX data directory.
 
 ## Configure a source
 
-Add a market name, category, and an `http(s)` page URL. Gold Mini and Silver Mini are configured for Groww's MCX options pages with the supplied expiries and illiquid contracts excluded. The default extractor reads HTML table rows. For pages with a different layout, provide a CSS selector for each row and for its expiry, strike, call, and put values. The field selectors are evaluated inside each selected row. Exact strike values are comma-separated; leave them empty to include all available strikes. Expiry matching uses the exact visible text from the page.
+Add a market name, category, and an `http(s)` page URL. Gold Mini, Silver Mini, and Crude Oil Mini are configured for Groww's MCX options pages with the supplied expiries and illiquid contracts excluded. The default extractor reads HTML table rows. For pages with a different layout, provide a CSS selector for each row and for its expiry, strike, call, and put values. The field selectors are evaluated inside each selected row. Exact strike values are comma-separated; leave them empty to include all available strikes. Expiry matching uses the exact visible text from the page.
 
 For JavaScript-rendered pages, enable **Read JavaScript-rendered rows with Chrome**. This uses Playwright's installed Chromium browser to read rendered option contract links and prices. TradeX reuses the page and reloads it no more than once per minute. Groww's SENSEX chain is configured to use this mode. A separate Google Chrome installation is not required for option-chain scraping.
 

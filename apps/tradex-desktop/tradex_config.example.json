@@ -62,6 +62,18 @@
       "browser_rendered": false,
       "strikes": [],
       "selectors": {}
+    },
+    {
+      "category": "commodity",
+      "name": "CRUDEOILM",
+      "display_name": "Crude Oil Mini",
+      "lot_size": 10,
+      "url": "https://groww.in/commodities/options/mcx_crudeoilm",
+      "selected_expiry": "",
+      "exclude_illiquid": true,
+      "browser_rendered": false,
+      "strikes": [],
+      "selectors": {}
     }
   ],
   "sheets": {

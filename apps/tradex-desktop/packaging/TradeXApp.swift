@@ -96,7 +96,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     ]
     private let marketNames: [(String, String)] = [
         ("NIFTY", "NIFTY"), ("SENSEX", "SENSEX"),
-        ("GOLDM", "Gold Mini"), ("SILVERM", "Silver Mini")
+        ("GOLDM", "Gold Mini"), ("SILVERM", "Silver Mini"), ("CRUDEOILM", "Crude Oil Mini")
     ]
 
     static func main() {
@@ -108,10 +108,33 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        installStandardEditMenu()
         buildWindow()
         restoreControls()
         stateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.refreshState() }
         countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.updateCountdown() }
+    }
+
+    private func installStandardEditMenu() {
+        let mainMenu = NSMenu()
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "Quit TradeX", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"))
+        editMenu.addItem(.separator())
+        editMenu.addItem(NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+        NSApp.mainMenu = mainMenu
     }
 
     private func addLabel(_ title: String, x: CGFloat, y: CGFloat, width: CGFloat, size: CGFloat = 12, weight: NSFont.Weight = .regular) -> NSTextField {
@@ -221,6 +244,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         addCheckbox("SENSEX", key: "SENSEX", tag: 201, x: 300, y: 100, section: false)
         addCheckbox("Gold Mini", key: "GOLDM", tag: 202, x: 18, y: 65, section: false)
         addCheckbox("Silver Mini", key: "SILVERM", tag: 203, x: 300, y: 65, section: false)
+        addCheckbox("Crude Oil Mini", key: "CRUDEOILM", tag: 204, x: 18, y: 30, section: false)
 
         currentContainer = page("Trading")
         addLabel("AUTO-TRADE & REQUIREMENT HISTORY", x: 18, y: 315, width: 440, size: 11, weight: .bold)
@@ -298,66 +322,57 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         alertStatusLabel.textColor = .secondaryLabelColor
 
         currentContainer = page("Telegram")
-        currentContainer?.frame = NSRect(x: 0, y: 0, width: 604, height: 540)
-        let telegramScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 604, height: 356))
-        telegramScroll.hasVerticalScroller = true
-        telegramScroll.drawsBackground = false
-        telegramScroll.documentView = currentContainer
-        if let tab = tabs.tabViewItems.first(where: { ($0.identifier as? String) == "Telegram" }) {
-            tab.view = telegramScroll
-        }
-        addLabel("TELEGRAM NOTIFICATIONS", x: 18, y: 495, width: 420, size: 11, weight: .bold)
-        addLabel("Send status updates to your configured Telegram chat.", x: 18, y: 469, width: 560, size: 11).textColor = .secondaryLabelColor
+        addLabel("TELEGRAM", x: 18, y: 330, width: 300, size: 15, weight: .bold)
+        addLabel("Choose what TradeX sends and where it sends it.", x: 18, y: 307, width: 560, size: 11).textColor = .secondaryLabelColor
 
-        telegramLiveScanUpdatesControl = NSButton(checkboxWithTitle: "Send periodic live scanning updates", target: nil, action: nil)
-        telegramLiveScanUpdatesControl.frame = NSRect(x: 18, y: 435, width: 360, height: 24)
+        telegramLiveScanUpdatesControl = NSButton(checkboxWithTitle: "Periodic live updates", target: nil, action: nil)
+        telegramLiveScanUpdatesControl.frame = NSRect(x: 18, y: 273, width: 260, height: 24)
         telegramLiveScanUpdatesControl.contentTintColor = .white
         currentContainer?.addSubview(telegramLiveScanUpdatesControl)
-        addLabel("Send update every", x: 18, y: 400, width: 150, size: 11)
-        telegramLiveScanIntervalPicker = NSPopUpButton(frame: NSRect(x: 165, y: 396, width: 180, height: 26), pullsDown: false)
-        telegramLiveScanIntervalPicker.addItems(withTitles: ["1 minute", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
-        for (index, minutes) in [1, 2, 5, 10, 15, 30, 60, 120, 240].enumerated() { telegramLiveScanIntervalPicker.item(at: index)?.tag = minutes }
+        addLabel("Every", x: 350, y: 278, width: 45, size: 11)
+        telegramLiveScanIntervalPicker = NSPopUpButton(frame: NSRect(x: 396, y: 274, width: 170, height: 26), pullsDown: false)
+        telegramLiveScanIntervalPicker.addItems(withTitles: ["3 seconds", "5 seconds", "10 seconds", "15 seconds", "30 seconds", "45 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
+        for (index, seconds) in [3, 5, 10, 15, 30, 45, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400].enumerated() { telegramLiveScanIntervalPicker.item(at: index)?.tag = seconds }
         currentContainer?.addSubview(telegramLiveScanIntervalPicker)
-        addLabel("Live scanning chat ID", x: 18, y: 364, width: 250, size: 11)
-        telegramLiveScanChatIDField = NSTextField(string: "")
-        telegramLiveScanChatIDField.frame = NSRect(x: 18, y: 335, width: 268, height: 26)
-        telegramLiveScanChatIDField.placeholderString = "Personal chat ID for status updates"
-        currentContainer?.addSubview(telegramLiveScanChatIDField)
-        addLabel("COMPLETED TRADE PHOTO NOTIFICATIONS", x: 18, y: 305, width: 420, size: 11, weight: .bold)
-        addLabel("Send a trade card image after a paper trade closes.", x: 18, y: 281, width: 560, size: 11).textColor = .secondaryLabelColor
 
-        telegramEnabledControl = NSButton(checkboxWithTitle: "Enable completed trade photo notifications", target: nil, action: nil)
-        telegramEnabledControl.frame = NSRect(x: 18, y: 250, width: 360, height: 24)
+        addLabel("Live update chat ID", x: 18, y: 246, width: 260, size: 11)
+        telegramLiveScanChatIDField = NSTextField(string: "")
+        telegramLiveScanChatIDField.frame = NSRect(x: 18, y: 220, width: 548, height: 26)
+        telegramLiveScanChatIDField.placeholderString = "Group or private chat for periodic updates"
+        currentContainer?.addSubview(telegramLiveScanChatIDField)
+
+        telegramEnabledControl = NSButton(checkboxWithTitle: "Completed trade cards", target: nil, action: nil)
+        telegramEnabledControl.frame = NSRect(x: 18, y: 188, width: 300, height: 24)
         telegramEnabledControl.contentTintColor = .white
         currentContainer?.addSubview(telegramEnabledControl)
 
-        addLabel("Bot API token", x: 18, y: 220, width: 250, size: 11)
-        telegramTokenField = NSSecureTextField(frame: NSRect(x: 18, y: 191, width: 560, height: 26))
-        telegramTokenField.placeholderString = "Paste a rotated BotFather token; saved token stays hidden"
-        currentContainer?.addSubview(telegramTokenField)
-
-        addLabel("Bot user ID or username", x: 18, y: 157, width: 260, size: 11)
-        telegramBotIdentityField = NSTextField(string: "")
-        telegramBotIdentityField.frame = NSRect(x: 18, y: 128, width: 265, height: 26)
-        telegramBotIdentityField.placeholderString = "@your_bot or numeric ID"
-        currentContainer?.addSubview(telegramBotIdentityField)
-
-        addLabel("Destination chat ID", x: 310, y: 157, width: 260, size: 11)
-        telegramChatIDField = NSTextField(string: "")
-        telegramChatIDField.frame = NSRect(x: 310, y: 128, width: 268, height: 26)
-        telegramChatIDField.placeholderString = "Private or group chat ID"
-        currentContainer?.addSubview(telegramChatIDField)
-
-        telegramClearTokenControl = NSButton(checkboxWithTitle: "Clear saved bot token", target: nil, action: nil)
-        telegramClearTokenControl.frame = NSRect(x: 18, y: 98, width: 260, height: 22)
+        addSeparator(y: 168)
+        addLabel("Bot API token", x: 18, y: 145, width: 250, size: 11)
+        telegramClearTokenControl = NSButton(checkboxWithTitle: "Clear saved token", target: nil, action: nil)
+        telegramClearTokenControl.frame = NSRect(x: 360, y: 141, width: 210, height: 22)
         telegramClearTokenControl.contentTintColor = .white
         currentContainer?.addSubview(telegramClearTokenControl)
+        telegramTokenField = NSSecureTextField(frame: NSRect(x: 18, y: 117, width: 548, height: 26))
+        telegramTokenField.placeholderString = "Paste BotFather token · saved token stays hidden"
+        currentContainer?.addSubview(telegramTokenField)
 
-        telegramStatusLabel = addLabel("Telegram settings have not been loaded.", x: 18, y: 71, width: 560, size: 10)
+        addLabel("Bot username or ID", x: 18, y: 91, width: 260, size: 11)
+        telegramBotIdentityField = NSTextField(string: "")
+        telegramBotIdentityField.frame = NSRect(x: 18, y: 61, width: 265, height: 26)
+        telegramBotIdentityField.placeholderString = "@your_bot"
+        currentContainer?.addSubview(telegramBotIdentityField)
+
+        addLabel("Completed trade chat ID", x: 310, y: 91, width: 256, size: 11)
+        telegramChatIDField = NSTextField(string: "")
+        telegramChatIDField.frame = NSRect(x: 310, y: 61, width: 256, height: 26)
+        telegramChatIDField.placeholderString = "Private or group ID"
+        currentContainer?.addSubview(telegramChatIDField)
+
+        telegramStatusLabel = addLabel("Telegram settings have not been loaded.", x: 18, y: 39, width: 560, size: 10)
         telegramStatusLabel.textColor = .secondaryLabelColor
 
-        let saveTelegramButton = TradeXAnimatedButton(frame: NSRect(x: 18, y: 33, width: 180, height: 30))
-        saveTelegramButton.title = "Save Telegram Settings"
+        let saveTelegramButton = TradeXAnimatedButton(frame: NSRect(x: 18, y: 4, width: 150, height: 30))
+        saveTelegramButton.title = "Save settings"
         saveTelegramButton.target = self
         saveTelegramButton.action = #selector(saveTelegramSettingsClicked(_:))
         saveTelegramButton.isBordered = false
@@ -366,8 +381,18 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         saveTelegramButton.layer?.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.16).cgColor
         currentContainer?.addSubview(saveTelegramButton)
 
-        let testTelegramButton = TradeXAnimatedButton(frame: NSRect(x: 210, y: 33, width: 145, height: 30))
-        testTelegramButton.title = "Send Test Card"
+        let testLiveUpdateButton = TradeXAnimatedButton(frame: NSRect(x: 180, y: 4, width: 190, height: 30))
+        testLiveUpdateButton.title = "Test live update"
+        testLiveUpdateButton.target = self
+        testLiveUpdateButton.action = #selector(sendTelegramLiveUpdateTestClicked(_:))
+        testLiveUpdateButton.isBordered = false
+        testLiveUpdateButton.font = .systemFont(ofSize: 11, weight: .semibold)
+        testLiveUpdateButton.contentTintColor = .systemGreen
+        testLiveUpdateButton.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.14).cgColor
+        currentContainer?.addSubview(testLiveUpdateButton)
+
+        let testTelegramButton = TradeXAnimatedButton(frame: NSRect(x: 382, y: 4, width: 184, height: 30))
+        testTelegramButton.title = "Test trade card"
         testTelegramButton.target = self
         testTelegramButton.action = #selector(sendTelegramTestCardClicked(_:))
         testTelegramButton.isBordered = false
@@ -375,8 +400,6 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         testTelegramButton.contentTintColor = .white
         testTelegramButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
         currentContainer?.addSubview(testTelegramButton)
-        telegramScroll.contentView.scroll(to: NSPoint(x: 0, y: 184))
-        telegramScroll.reflectScrolledClipView(telegramScroll.contentView)
 
         let dashboardButton = TradeXAnimatedButton(frame: NSRect(x: 24, y: 20, width: 210, height: 34))
         dashboardButton.title = "Open TradeX Dashboard"
@@ -457,11 +480,11 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let saved = readDataJSON("telegram_settings.json") ?? [:]
         telegramEnabledControl.state = (saved["enabled"] as? Bool ?? false) ? .on : .off
         telegramLiveScanUpdatesControl.state = (saved["live_scan_updates_enabled"] as? Bool ?? false) ? .on : .off
-        let interval = saved["live_scan_interval_minutes"] as? Int ?? 15
+        let interval = saved["live_scan_interval_seconds"] as? Int ?? ((saved["live_scan_interval_minutes"] as? Int ?? 15) * 60)
         telegramLiveScanIntervalPicker.selectItem(withTag: interval)
-        telegramLiveScanChatIDField.stringValue = saved["live_scan_chat_id"] as? String ?? ""
         telegramBotIdentityField.stringValue = saved["bot_user_id"] as? String ?? ""
         telegramChatIDField.stringValue = saved["chat_id"] as? String ?? ""
+        telegramLiveScanChatIDField.stringValue = saved["live_scan_chat_id"] as? String ?? saved["chat_id"] as? String ?? ""
         telegramTokenField.stringValue = ""
         telegramClearTokenControl.state = .off
         let tokenExists = !(saved["bot_token"] as? String ?? "").isEmpty
@@ -484,9 +507,11 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let liveScanChatID = telegramLiveScanChatIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let liveScanUpdatesEnabled = telegramLiveScanUpdatesControl.state == .on
         let enabled = telegramEnabledControl.state == .on
-        let liveScanIntervalMinutes = telegramLiveScanIntervalPicker.selectedTag()
-        if (enabled || liveScanUpdatesEnabled) && (token.isEmpty || botIdentity.isEmpty || (enabled && chatID.isEmpty) || (liveScanUpdatesEnabled && liveScanChatID.isEmpty)) {
-            telegramStatusLabel.stringValue = "Enter the bot token and identity, plus a chat ID for each enabled notification type."
+        let liveScanIntervalSeconds = telegramLiveScanIntervalPicker.selectedTag()
+        let liveScanIntervalMinutes = max(1, (liveScanIntervalSeconds + 59) / 60)
+        if ((enabled && (token.isEmpty || botIdentity.isEmpty || chatID.isEmpty))
+            || (liveScanUpdatesEnabled && (token.isEmpty || botIdentity.isEmpty || liveScanChatID.isEmpty))) {
+            telegramStatusLabel.stringValue = "Enter the bot token and username, plus a chat ID for each enabled notification type."
             return false
         }
 
@@ -495,8 +520,9 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             "bot_token": token,
             "bot_user_id": botIdentity,
             "chat_id": chatID,
-            "live_scan_chat_id": saved["live_scan_chat_id"] as? String ?? "",
+            "live_scan_chat_id": liveScanChatID,
             "live_scan_updates_enabled": liveScanUpdatesEnabled,
+            "live_scan_interval_seconds": liveScanIntervalSeconds,
             "live_scan_interval_minutes": liveScanIntervalMinutes
         ]
         do {
@@ -521,6 +547,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                     "live_scan_chat_id": liveScanChatID,
                     "clear_token": clearToken,
                     "live_scan_updates_enabled": liveScanUpdatesEnabled,
+                    "live_scan_interval_seconds": liveScanIntervalSeconds,
                     "live_scan_interval_minutes": liveScanIntervalMinutes
                 ], retries: 0) { [weak self] _, response, error in
                     DispatchQueue.main.async {
@@ -542,32 +569,33 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         saveTelegramSettings()
     }
 
-    @objc private func sendTelegramTestCardClicked(_ sender: NSButton) {
+    private func sendTelegramTest(path: String, destinationKey: String, status: String, success: String) {
         guard saveTelegramSettings() else { return }
         let saved = readDataJSON("telegram_settings.json") ?? [:]
         let token = saved["bot_token"] as? String ?? ""
         let botIdentity = saved["bot_user_id"] as? String ?? ""
-        let chatID = saved["chat_id"] as? String ?? ""
+        let chatID = saved[destinationKey] as? String ?? ""
         guard !token.isEmpty, !botIdentity.isEmpty, !chatID.isEmpty else {
-            telegramStatusLabel.stringValue = "Enter the bot token, bot ID or username, and destination chat ID first."
+            telegramStatusLabel.stringValue = "Enter the bot token, bot username, and matching chat ID first."
             return
         }
         if backend?.isRunning != true {
             do { try startBackend() }
             catch {
-                telegramStatusLabel.stringValue = "Could not start the local service for the test card."
+                telegramStatusLabel.stringValue = "Could not start the local service for this test."
                 return
             }
         }
-        telegramStatusLabel.stringValue = "Sending test card…"
+        telegramStatusLabel.stringValue = status
         let settingsPayload: [String: Any] = [
             "enabled": saved["enabled"] as? Bool ?? false,
             "bot_token": token,
             "bot_user_id": botIdentity,
-            "chat_id": chatID,
+            "chat_id": saved["chat_id"] as? String ?? "",
             "live_scan_chat_id": saved["live_scan_chat_id"] as? String ?? "",
             "clear_token": false,
             "live_scan_updates_enabled": saved["live_scan_updates_enabled"] as? Bool ?? false,
+            "live_scan_interval_seconds": saved["live_scan_interval_seconds"] as? Int ?? ((saved["live_scan_interval_minutes"] as? Int ?? 15) * 60),
             "live_scan_interval_minutes": saved["live_scan_interval_minutes"] as? Int ?? 15
         ]
         postJSON(path: "/api/telegram-settings", body: settingsPayload, retries: 20) { [weak self] _, settingsResponse, settingsError in
@@ -577,11 +605,11 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                     self.telegramStatusLabel.stringValue = "Could not load Telegram settings into the local service."
                     return
                 }
-                self.postJSON(path: "/api/telegram/test", body: [:], retries: 0) { data, response, error in
+                self.postJSON(path: path, body: [:], retries: 0) { data, response, error in
                     DispatchQueue.main.async {
                         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
                         if error == nil && statusCode == 200 {
-                            self.telegramStatusLabel.stringValue = "Test trade card sent to Telegram."
+                            self.telegramStatusLabel.stringValue = success
                         } else {
                             let responseJSON = try? JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any]
                             self.telegramStatusLabel.stringValue = responseJSON?["error"] as? String ?? "Telegram test failed. Check the bot settings and chat ID."
@@ -590,6 +618,14 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 }
             }
         }
+    }
+
+    @objc private func sendTelegramTestCardClicked(_ sender: NSButton) {
+        sendTelegramTest(path: "/api/telegram/test", destinationKey: "chat_id", status: "Sending test trade card…", success: "Test trade card sent.")
+    }
+
+    @objc private func sendTelegramLiveUpdateTestClicked(_ sender: NSButton) {
+        sendTelegramTest(path: "/api/telegram/test-live-update", destinationKey: "live_scan_chat_id", status: "Sending test live update…", success: "Test live update sent.")
     }
 
     private func startBackend() throws {

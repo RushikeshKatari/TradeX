@@ -61,6 +61,7 @@ INDEX_META = {
     "nifty":         {"exchange": "NSE", "symbol": "NIFTY",  "name": "NIFTY"},
     "mcx_goldm": {"exchange": "MCX", "symbol": "GOLDM", "name": "GOLDM", "lot_size": 10},
     "mcx_silverm": {"exchange": "MCX", "symbol": "SILVERM", "name": "SILVERM", "lot_size": 5},
+    "mcx_crudeoilm": {"exchange": "MCX", "symbol": "CRUDEOILM", "name": "CRUDEOILM", "lot_size": 10},
 }
 
 

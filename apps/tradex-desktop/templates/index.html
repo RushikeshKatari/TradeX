@@ -141,9 +141,9 @@
           <div class="pair-finder-controls">
             <div class="pair-budget-control">
               <label for="pairBudgetNumber">Budget used for recommendations (₹)</label>
-              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Available ₹<span id="pairBudgetMaximum">0.00</span></span></div>
-              <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="100000" step="100" value="25000" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
-              <div class="form-hint">Use any budget to view pairs. Adding a paper position still requires enough available balance.</div>
+              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="0" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Available ₹<span id="pairBudgetMaximum">0.00</span></span></div>
+              <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="1" step="any" value="0" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
+              <div class="form-hint">Recommendations use the lower of this budget and your available paper balance.</div>
             </div>
             <div class="pair-sort-control">
               <label for="pairSortFilter">Filter</label>
