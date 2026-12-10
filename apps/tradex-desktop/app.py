@@ -9,6 +9,7 @@ import json
 import csv
 import io
 import math
+import mimetypes
 import os
 import queue
 import re
@@ -16,13 +17,13 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import threading
 import ssl
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -82,6 +83,8 @@ stop_event = threading.Event()
 refresh_event = threading.Event()
 force_scan_event = threading.Event()
 scraping_enabled = False
+_last_telegram_live_scan_sent = 0.0
+_telegram_live_scan_started_at = time.monotonic()
 last_dashboard_activity = time.monotonic()
 IDLE_SHUTDOWN_SECONDS = 3600
 playwright_runtime = None
@@ -131,8 +134,8 @@ DEFAULT_WORKLOADS = {
 }
 WORKLOADS_PATH = DATA_DIR / "workloads.json"
 TRADING_SETTINGS_PATH = DATA_DIR / "trading_settings.json"
-ALLOWED_TRADING_WINDOWS = {300, 600, 900, 1800, 3600, 7200, 14400}
 TELEGRAM_SETTINGS_PATH = DATA_DIR / "telegram_settings.json"
+ALLOWED_TRADING_WINDOWS = {300, 600, 900, 1800, 3600, 7200, 14400}
 ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS = {1, 2, 3, 5, 10, 15, 30}
 ALLOWED_MINIMUM_HOLD_SECONDS = {0, 5, 10, 15, 30, 60, 120}
 DEFAULT_TRADING_SETTINGS = {
@@ -185,6 +188,29 @@ def load_trading_settings() -> dict[str, int]:
 trading_settings = load_trading_settings()
 
 
+def load_telegram_settings() -> dict[str, Any]:
+    defaults = {
+        "enabled": False, "bot_token": "", "bot_user_id": "", "chat_id": "",
+        "live_scan_updates_enabled": False, "live_scan_interval_minutes": 15, "live_scan_chat_id": "",
+    }
+    try:
+        saved = json.loads(TELEGRAM_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {
+        "enabled": bool(saved.get("enabled", False)),
+        "bot_token": str(saved.get("bot_token", defaults["bot_token"])).strip(),
+        "bot_user_id": str(saved.get("bot_user_id", defaults["bot_user_id"])).strip(),
+        "chat_id": str(saved.get("chat_id", defaults["chat_id"])).strip(),
+        "live_scan_chat_id": str(saved.get("live_scan_chat_id", "")).strip(),
+        "live_scan_updates_enabled": bool(saved.get("live_scan_updates_enabled", defaults["live_scan_updates_enabled"])),
+        "live_scan_interval_minutes": min(240, max(1, int(saved.get("live_scan_interval_minutes", defaults["live_scan_interval_minutes"]) or 15))),
+    }
+
+
+telegram_settings = load_telegram_settings()
+
+
 def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
     global trading_settings
     incoming = data if isinstance(data, dict) else {}
@@ -210,22 +236,6 @@ def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
             log_event(f"Could not save trading settings: {exc}", "error")
     return dict(trading_settings)
 
-
-def load_telegram_settings() -> dict[str, Any]:
-    defaults = {"enabled": False, "bot_token": "", "bot_user_id": "", "chat_id": ""}
-    try:
-        saved = json.loads(TELEGRAM_SETTINGS_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    return {
-        "enabled": bool(saved.get("enabled", False)),
-        "bot_token": str(saved.get("bot_token", defaults["bot_token"])).strip(),
-        "bot_user_id": str(saved.get("bot_user_id", defaults["bot_user_id"])).strip(),
-        "chat_id": str(saved.get("chat_id", defaults["chat_id"])).strip(),
-    }
-
-
-telegram_settings = load_telegram_settings()
 
 DEFAULT_MIDPOINT_ALERTS = {"enabled": True, "below": 20.0, "above": 30.0, "sound": "chime"}
 MIDPOINT_ALERTS_PATH = DATA_DIR / "midpoint_alerts.json"
@@ -1178,10 +1188,16 @@ def poll_loop() -> None:
                     # the equity session. The scan itself remains sequential, with
                     # a two-second floor to avoid hammering the public quote source.
                     force_scan_event.clear()
+                    with lock:
+                        state["scanning"] = True
+                        state["running"] = True
                     try:
                         poll_once()
                     except Exception as exc:
                         log_event(f"Option chain poll failed: {exc}", "error")
+                    finally:
+                        with lock:
+                            state["scanning"] = False
                     session_day = local_now.date()
                     if local_now.weekday() >= 5 or local_now.time().replace(tzinfo=None) < MARKET_START:
                         session_day -= timedelta(days=1)
@@ -1349,10 +1365,9 @@ def chart_page():
 def serve_static(filename: str):
     target = (PROJECT_ROOT / "static" / filename).resolve()
     base_static = (PROJECT_ROOT / "static").resolve()
-    if not str(target).startswith(str(base_static)) or not target.is_file():
+    if not target.is_relative_to(base_static) or not target.is_file():
         from flask import Response
         return Response("Not Found", status=404, mimetype="text/plain")
-    import mimetypes
     mime = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     from flask import Response
     return Response(target.read_bytes(), mimetype=mime)
@@ -1578,6 +1593,9 @@ def _public_telegram_settings(settings: dict[str, Any]) -> dict[str, Any]:
         "bot_token_configured": bool(settings.get("bot_token")),
         "bot_user_id": str(settings.get("bot_user_id", "")),
         "chat_id": str(settings.get("chat_id", "")),
+        "live_scan_chat_id": str(settings.get("live_scan_chat_id", "")),
+        "live_scan_updates_enabled": bool(settings.get("live_scan_updates_enabled")),
+        "live_scan_interval_minutes": int(settings.get("live_scan_interval_minutes", 15)),
     }
 
 
@@ -1598,12 +1616,21 @@ def update_telegram_settings():
         updated["enabled"] = bool(incoming.get("enabled", updated["enabled"]))
         updated["bot_user_id"] = str(incoming.get("bot_user_id", updated["bot_user_id"])).strip()
         updated["chat_id"] = str(incoming.get("chat_id", updated["chat_id"])).strip()
+        updated["live_scan_chat_id"] = str(incoming.get("live_scan_chat_id", updated.get("live_scan_chat_id", ""))).strip()
+        updated["live_scan_updates_enabled"] = bool(incoming.get("live_scan_updates_enabled", updated.get("live_scan_updates_enabled", False)))
+        try:
+            interval = int(incoming.get("live_scan_interval_minutes", updated.get("live_scan_interval_minutes", 15)))
+        except (TypeError, ValueError):
+            interval = int(updated.get("live_scan_interval_minutes", 15))
+        updated["live_scan_interval_minutes"] = min(240, max(1, interval))
         if incoming.get("clear_token"):
             updated["bot_token"] = ""
         elif str(incoming.get("bot_token", "")).strip():
             updated["bot_token"] = str(incoming["bot_token"]).strip()
         if updated["enabled"] and not all(updated[key] for key in ("bot_token", "bot_user_id", "chat_id")):
-            return jsonify(error="Enter the bot token, bot ID or username, and chat ID before enabling notifications."), 400
+            return jsonify(error="Enter the bot token, bot ID or username, and trade notification chat ID before enabling trade cards."), 400
+        if updated["live_scan_updates_enabled"] and not all((updated["bot_token"], updated["bot_user_id"], updated["live_scan_chat_id"] or updated["chat_id"])):
+            return jsonify(error="Enter the bot token, bot ID or username, and live scanning chat ID before enabling status updates."), 400
         try:
             temporary_path = TELEGRAM_SETTINGS_PATH.with_suffix(".tmp")
             temporary_path.write_text(json.dumps(updated, indent=2), encoding="utf-8")
@@ -1651,6 +1678,45 @@ def _telegram_api_request(token: str, method: str, payload: bytes,
         detail = str(result.get("description") or "request failed")
         raise RuntimeError(f"Telegram rejected the request: {detail}")
     return result
+
+
+def _send_telegram_message(token: str, chat_id: str, message: str) -> dict[str, Any]:
+    payload = json.dumps({"chat_id": chat_id, "text": message}).encode("utf-8")
+    return _telegram_api_request(token, "sendMessage", payload, "application/json")
+
+
+def _notify_telegram_live_scan() -> None:
+    global _last_telegram_live_scan_sent, _telegram_live_scan_started_at
+    with lock:
+        settings = dict(telegram_settings)
+        enabled = scraping_enabled
+        scanning = bool(state.get("scanning"))
+        stage = str(state.get("scan_stage") or "Updating live market data")
+    if not (settings.get("live_scan_updates_enabled") and enabled and scanning):
+        return
+    token = str(settings.get("bot_token", ""))
+    chat_id = str(settings.get("live_scan_chat_id") or settings.get("chat_id", ""))
+    if not token or not chat_id:
+        return
+    now = time.monotonic()
+    interval_seconds = int(settings.get("live_scan_interval_minutes", 15)) * 60
+    if not _last_telegram_live_scan_sent and now - _telegram_live_scan_started_at < interval_seconds:
+        return
+    if _last_telegram_live_scan_sent and now - _last_telegram_live_scan_sent < interval_seconds:
+        return
+    with lock:
+        # Reserve this interval before network I/O so overlapping API requests
+        # cannot produce duplicate messages.
+        if now - _last_telegram_live_scan_sent < interval_seconds:
+            return
+        _last_telegram_live_scan_sent = now
+    try:
+        _send_telegram_message(token, chat_id, f"TradeX: live scanning is happening. Current status: {stage}.")
+        log_event("Live scanning status sent to Telegram")
+    except Exception as exc:
+        with lock:
+            _last_telegram_live_scan_sent = 0.0
+        log_event(f"Telegram live scanning status delivery failed: {exc}", "warning")
 
 
 def _telegram_get_me(token: str, expected_identity: str) -> dict[str, Any]:
@@ -1962,6 +2028,7 @@ def load_last_snapshot() -> Optional[dict[str, Any]]:
 
 @app.get("/api/state")
 def get_state():
+    _notify_telegram_live_scan()
     result = {**state}
     enabled_names = {str(item.get("name", "")).strip().upper() for item in active_market_indices()}
     if enabled_names:
