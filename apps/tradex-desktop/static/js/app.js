@@ -3554,7 +3554,8 @@ function renderClosedTrades() {
         const exit = Number(leg.exit_price) || 0;
         const sidePnl = (exit - entry) * lots * units;
         const sidePnlClass = sidePnl >= 0 ? 'positive' : 'negative';
-        return `<div class="trade-history-leg"><div><strong>${esc(leg.strike)} ${esc(leg.side)}</strong><span>${lots} lot${lots === 1 ? '' : 's'}</span></div><div><span>Buy price</span><strong>₹${formatMoney(entry)}</strong><span>Sell price</span><strong>₹${formatMoney(exit)}</strong></div><small>Buy ₹${formatMoney(entry * lots * units)} · Sell ₹${formatMoney(exit * lots * units)}</small><div class="trade-history-side-pnl ${sidePnlClass}"><span>${esc(leg.side)} P&amp;L</span><strong>${sidePnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(sidePnl))}</strong></div></div>`;
+        const priceDifference = exit - entry;
+        return `<div class="trade-history-leg"><div><strong>${esc(leg.strike)} ${esc(leg.side)}</strong><span class="trade-history-leg-diff ${sidePnlClass}" title="Sell minus buy price per option unit">${priceDifference >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(priceDifference))}</span><span>${lots} lot${lots === 1 ? '' : 's'}</span></div><div><span>Buy price</span><strong>₹${formatMoney(entry)}</strong><span>Sell price</span><strong>₹${formatMoney(exit)}</strong></div><small>Buy ₹${formatMoney(entry * lots * units)} · Sell ₹${formatMoney(exit * lots * units)}</small><div class="trade-history-side-pnl ${sidePnlClass}"><span>${esc(leg.side)} P&amp;L</span><strong>${sidePnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(sidePnl))}</strong></div></div>`;
       }).join('');
       const tradeId = encodeURIComponent(String(trade.position_id || pos.id || ''));
       const pnl = Number(trade.realized_pnl) || 0;

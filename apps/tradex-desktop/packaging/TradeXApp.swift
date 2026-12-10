@@ -65,6 +65,12 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var alertBelow: NSTextField!
     private var alertAbove: NSTextField!
     private var soundPicker: NSPopUpButton!
+    private var telegramEnabledControl: NSButton!
+    private var telegramTokenField: NSSecureTextField!
+    private var telegramBotIdentityField: NSTextField!
+    private var telegramChatIDField: NSTextField!
+    private var telegramClearTokenControl: NSButton!
+    private var telegramStatusLabel: NSTextField!
     private var autoTradeCooldownPicker: NSPopUpButton!
     private var pairHistoryWindowPicker: NSPopUpButton!
     private var autoEntryConfirmationPicker: NSPopUpButton!
@@ -288,6 +294,60 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         alertStatusLabel = addLabel("Midpoint alert: idle", x: 18, y: 78, width: 500, size: 11, weight: .medium)
         alertStatusLabel.textColor = .secondaryLabelColor
 
+        currentContainer = page("Telegram")
+        addLabel("COMPLETED TRADE PHOTO NOTIFICATIONS", x: 18, y: 315, width: 420, size: 11, weight: .bold)
+        addLabel("Send a trade card image to your Telegram chat after a paper trade closes.", x: 18, y: 289, width: 560, size: 11).textColor = .secondaryLabelColor
+
+        telegramEnabledControl = NSButton(checkboxWithTitle: "Enable completed trade notifications", target: nil, action: nil)
+        telegramEnabledControl.frame = NSRect(x: 18, y: 252, width: 330, height: 24)
+        telegramEnabledControl.contentTintColor = .white
+        currentContainer?.addSubview(telegramEnabledControl)
+
+        addLabel("Bot API token", x: 18, y: 222, width: 250, size: 11)
+        telegramTokenField = NSSecureTextField(frame: NSRect(x: 18, y: 189, width: 560, height: 26))
+        telegramTokenField.placeholderString = "Paste a rotated BotFather token; saved token stays hidden"
+        currentContainer?.addSubview(telegramTokenField)
+
+        addLabel("Bot user ID or username", x: 18, y: 160, width: 260, size: 11)
+        telegramBotIdentityField = NSTextField(string: "")
+        telegramBotIdentityField.frame = NSRect(x: 18, y: 127, width: 265, height: 26)
+        telegramBotIdentityField.placeholderString = "@your_bot or numeric ID"
+        currentContainer?.addSubview(telegramBotIdentityField)
+
+        addLabel("Destination chat ID", x: 310, y: 160, width: 260, size: 11)
+        telegramChatIDField = NSTextField(string: "")
+        telegramChatIDField.frame = NSRect(x: 310, y: 127, width: 268, height: 26)
+        telegramChatIDField.placeholderString = "Private or group chat ID"
+        currentContainer?.addSubview(telegramChatIDField)
+
+        telegramClearTokenControl = NSButton(checkboxWithTitle: "Clear saved bot token", target: nil, action: nil)
+        telegramClearTokenControl.frame = NSRect(x: 18, y: 91, width: 260, height: 22)
+        telegramClearTokenControl.contentTintColor = .white
+        currentContainer?.addSubview(telegramClearTokenControl)
+
+        telegramStatusLabel = addLabel("Telegram settings have not been loaded.", x: 18, y: 62, width: 560, size: 10)
+        telegramStatusLabel.textColor = .secondaryLabelColor
+
+        let saveTelegramButton = TradeXAnimatedButton(frame: NSRect(x: 18, y: 18, width: 180, height: 30))
+        saveTelegramButton.title = "Save Telegram Settings"
+        saveTelegramButton.target = self
+        saveTelegramButton.action = #selector(saveTelegramSettingsClicked(_:))
+        saveTelegramButton.isBordered = false
+        saveTelegramButton.font = .systemFont(ofSize: 11, weight: .semibold)
+        saveTelegramButton.contentTintColor = .systemTeal
+        saveTelegramButton.layer?.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.16).cgColor
+        currentContainer?.addSubview(saveTelegramButton)
+
+        let testTelegramButton = TradeXAnimatedButton(frame: NSRect(x: 210, y: 18, width: 145, height: 30))
+        testTelegramButton.title = "Send Test Card"
+        testTelegramButton.target = self
+        testTelegramButton.action = #selector(sendTelegramTestCardClicked(_:))
+        testTelegramButton.isBordered = false
+        testTelegramButton.font = .systemFont(ofSize: 11, weight: .semibold)
+        testTelegramButton.contentTintColor = .white
+        testTelegramButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        currentContainer?.addSubview(testTelegramButton)
+
         let dashboardButton = TradeXAnimatedButton(frame: NSRect(x: 24, y: 20, width: 210, height: 34))
         dashboardButton.title = "Open TradeX Dashboard"
         dashboardButton.target = self
@@ -312,6 +372,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         autoEntryConfirmationPicker.selectItem(withTag: defaults.object(forKey: "autoEntry.confirmationSeconds") as? Int ?? 3)
         minimumTradeHoldPicker.selectItem(withTag: defaults.object(forKey: "trade.minimumHoldSeconds") as? Int ?? 10)
         liveStrikesEachSidePicker.selectItem(withTag: defaults.object(forKey: "live.strikesEachSide") as? Int ?? 3)
+        restoreTelegramSettings()
         if defaults.bool(forKey: "native.workloads.saved") {
             for (key, control) in sectionControls { control.state = defaults.bool(forKey: "section.\(key)") ? .on : .off }
             for (key, control) in marketControls { control.state = defaults.bool(forKey: "market.\(key)") ? .on : .off }
@@ -354,6 +415,135 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             .appendingPathComponent(name)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private func telegramSettingsURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/TradeX/data", isDirectory: true)
+            .appendingPathComponent("telegram_settings.json")
+    }
+
+    private func restoreTelegramSettings() {
+        let saved = readDataJSON("telegram_settings.json") ?? [:]
+        telegramEnabledControl.state = (saved["enabled"] as? Bool ?? false) ? .on : .off
+        telegramBotIdentityField.stringValue = saved["bot_user_id"] as? String ?? ""
+        telegramChatIDField.stringValue = saved["chat_id"] as? String ?? ""
+        telegramTokenField.stringValue = ""
+        telegramClearTokenControl.state = .off
+        let tokenExists = !(saved["bot_token"] as? String ?? "").isEmpty
+        telegramTokenField.placeholderString = tokenExists
+            ? "Saved token is hidden; leave blank to keep it"
+            : "Paste a rotated BotFather token"
+        telegramStatusLabel.stringValue = tokenExists
+            ? "A bot token is saved locally. The token is hidden."
+            : "No bot token is saved yet."
+    }
+
+    @discardableResult
+    private func saveTelegramSettings() -> Bool {
+        let saved = readDataJSON("telegram_settings.json") ?? [:]
+        let typedToken = telegramTokenField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clearToken = telegramClearTokenControl.state == .on
+        let token = clearToken ? "" : (typedToken.isEmpty ? (saved["bot_token"] as? String ?? "") : typedToken)
+        let botIdentity = telegramBotIdentityField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chatID = telegramChatIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let enabled = telegramEnabledControl.state == .on
+        if enabled && (token.isEmpty || botIdentity.isEmpty || chatID.isEmpty) {
+            telegramStatusLabel.stringValue = "Enter the token, bot ID or username, and destination chat ID before enabling."
+            return false
+        }
+
+        let values: [String: Any] = [
+            "enabled": enabled,
+            "bot_token": token,
+            "bot_user_id": botIdentity,
+            "chat_id": chatID
+        ]
+        do {
+            let directory = telegramSettingsURL().deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: telegramSettingsURL(), options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: telegramSettingsURL().path)
+            telegramTokenField.stringValue = ""
+            telegramClearTokenControl.state = .off
+            telegramTokenField.placeholderString = token.isEmpty
+                ? "Paste a rotated BotFather token"
+                : "Saved token is hidden; leave blank to keep it"
+            telegramStatusLabel.stringValue = "Telegram settings saved locally. The token is hidden."
+
+            if backend?.isRunning == true {
+                postJSON(path: "/api/telegram-settings", body: [
+                    "enabled": enabled,
+                    "bot_token": typedToken,
+                    "bot_user_id": botIdentity,
+                    "chat_id": chatID,
+                    "clear_token": clearToken
+                ], retries: 0) { [weak self] _, response, error in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        if error != nil || (response as? HTTPURLResponse)?.statusCode != 200 {
+                            self.telegramStatusLabel.stringValue = "Saved locally; restart the backend to apply these settings."
+                        }
+                    }
+                }
+            }
+            return true
+        } catch {
+            telegramStatusLabel.stringValue = "Could not save Telegram settings locally."
+            return false
+        }
+    }
+
+    @objc private func saveTelegramSettingsClicked(_ sender: NSButton) {
+        saveTelegramSettings()
+    }
+
+    @objc private func sendTelegramTestCardClicked(_ sender: NSButton) {
+        guard saveTelegramSettings() else { return }
+        let saved = readDataJSON("telegram_settings.json") ?? [:]
+        let token = saved["bot_token"] as? String ?? ""
+        let botIdentity = saved["bot_user_id"] as? String ?? ""
+        let chatID = saved["chat_id"] as? String ?? ""
+        guard !token.isEmpty, !botIdentity.isEmpty, !chatID.isEmpty else {
+            telegramStatusLabel.stringValue = "Enter the bot token, bot ID or username, and destination chat ID first."
+            return
+        }
+        if backend?.isRunning != true {
+            do { try startBackend() }
+            catch {
+                telegramStatusLabel.stringValue = "Could not start the local service for the test card."
+                return
+            }
+        }
+        telegramStatusLabel.stringValue = "Sending test card…"
+        let settingsPayload: [String: Any] = [
+            "enabled": saved["enabled"] as? Bool ?? false,
+            "bot_token": token,
+            "bot_user_id": botIdentity,
+            "chat_id": chatID,
+            "clear_token": false
+        ]
+        postJSON(path: "/api/telegram-settings", body: settingsPayload, retries: 20) { [weak self] _, settingsResponse, settingsError in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard settingsError == nil, (settingsResponse as? HTTPURLResponse)?.statusCode == 200 else {
+                    self.telegramStatusLabel.stringValue = "Could not load Telegram settings into the local service."
+                    return
+                }
+                self.postJSON(path: "/api/telegram/test", body: [:], retries: 0) { data, response, error in
+                    DispatchQueue.main.async {
+                        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        if error == nil && statusCode == 200 {
+                            self.telegramStatusLabel.stringValue = "Test trade card sent to Telegram."
+                        } else {
+                            let responseJSON = try? JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any]
+                            self.telegramStatusLabel.stringValue = responseJSON?["error"] as? String ?? "Telegram test failed. Check the bot settings and chat ID."
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func startBackend() throws {

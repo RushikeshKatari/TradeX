@@ -929,6 +929,9 @@ table.data-table tbody tr.atm-row {
 .trade-history-leg > div { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
 .trade-history-leg > div:first-child { margin-bottom: 9px; }
 .trade-history-leg > div:first-child span, .trade-history-leg small { color: var(--text-dim); font-size: 10px; }
+.trade-history-leg > div:first-child .trade-history-leg-diff { font: 800 11px 'JetBrains Mono', monospace; white-space: nowrap; }
+.trade-history-leg > div:first-child .trade-history-leg-diff.positive { color: #10b981; }
+.trade-history-leg > div:first-child .trade-history-leg-diff.negative { color: #fb7185; }
 .trade-history-leg > div:nth-child(2) span { color: var(--text-muted); font-size: 10px; }
 .trade-history-leg > div:nth-child(2) strong { font: 700 11px 'JetBrains Mono', monospace; }
 .trade-history-leg small { display: block; margin-top: 8px; }

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import csv
+import io
 import math
 import os
 import queue
@@ -16,8 +17,12 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import ssl
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import urllib.error
+import urllib.request
+import uuid
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -127,6 +132,7 @@ DEFAULT_WORKLOADS = {
 WORKLOADS_PATH = DATA_DIR / "workloads.json"
 TRADING_SETTINGS_PATH = DATA_DIR / "trading_settings.json"
 ALLOWED_TRADING_WINDOWS = {300, 600, 900, 1800, 3600, 7200, 14400}
+TELEGRAM_SETTINGS_PATH = DATA_DIR / "telegram_settings.json"
 ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS = {1, 2, 3, 5, 10, 15, 30}
 ALLOWED_MINIMUM_HOLD_SECONDS = {0, 5, 10, 15, 30, 60, 120}
 DEFAULT_TRADING_SETTINGS = {
@@ -180,6 +186,23 @@ trading_settings = load_trading_settings()
 
 
 def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
+def load_telegram_settings() -> dict[str, Any]:
+    defaults = {"enabled": False, "bot_token": "", "bot_user_id": "", "chat_id": ""}
+    try:
+        saved = json.loads(TELEGRAM_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {
+        "enabled": bool(saved.get("enabled", False)),
+        "bot_token": str(saved.get("bot_token", defaults["bot_token"])).strip(),
+        "bot_user_id": str(saved.get("bot_user_id", defaults["bot_user_id"])).strip(),
+        "chat_id": str(saved.get("chat_id", defaults["chat_id"])).strip(),
+    }
+
+
+telegram_settings = load_telegram_settings()
+
+
     global trading_settings
     incoming = data if isinstance(data, dict) else {}
     result = {}
@@ -1549,6 +1572,236 @@ def update_trading_settings():
     return jsonify(ok=True, settings=save_trading_settings(data))
 
 
+def _public_telegram_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "enabled": bool(settings.get("enabled")),
+        "bot_token_configured": bool(settings.get("bot_token")),
+        "bot_user_id": str(settings.get("bot_user_id", "")),
+        "chat_id": str(settings.get("chat_id", "")),
+    }
+
+
+@app.get("/api/telegram-settings")
+def get_telegram_settings():
+    with lock:
+        return jsonify(_public_telegram_settings(dict(telegram_settings)))
+
+
+@app.post("/api/telegram-settings")
+def update_telegram_settings():
+    global telegram_settings
+    incoming = request.get_json(force=True) or {}
+    if not isinstance(incoming, dict):
+        return jsonify(error="Telegram settings must be an object."), 400
+    with lock:
+        updated = dict(telegram_settings)
+        updated["enabled"] = bool(incoming.get("enabled", updated["enabled"]))
+        updated["bot_user_id"] = str(incoming.get("bot_user_id", updated["bot_user_id"])).strip()
+        updated["chat_id"] = str(incoming.get("chat_id", updated["chat_id"])).strip()
+        if incoming.get("clear_token"):
+            updated["bot_token"] = ""
+        elif str(incoming.get("bot_token", "")).strip():
+            updated["bot_token"] = str(incoming["bot_token"]).strip()
+        if updated["enabled"] and not all(updated[key] for key in ("bot_token", "bot_user_id", "chat_id")):
+            return jsonify(error="Enter the bot token, bot ID or username, and chat ID before enabling notifications."), 400
+        try:
+            temporary_path = TELEGRAM_SETTINGS_PATH.with_suffix(".tmp")
+            temporary_path.write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            os.chmod(temporary_path, 0o600)
+            temporary_path.replace(TELEGRAM_SETTINGS_PATH)
+            os.chmod(TELEGRAM_SETTINGS_PATH, 0o600)
+        except OSError:
+            return jsonify(error="Could not save Telegram settings in local app data."), 500
+        telegram_settings = updated
+        return jsonify(ok=True, settings=_public_telegram_settings(dict(telegram_settings)))
+
+
+def _telegram_tls_context() -> ssl.SSLContext:
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except (ImportError, OSError):
+        return ssl.create_default_context()
+
+
+def _telegram_api_request(token: str, method: str, payload: bytes,
+                          content_type: str) -> dict[str, Any]:
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    req = urllib.request.Request(url, data=payload, method="POST", headers={
+        "Content-Type": content_type,
+        "User-Agent": "TradeX-Desktop/1.0",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=_telegram_tls_context()) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read().decode("utf-8", "replace")).get("description", "")
+        except Exception:
+            detail = ""
+        raise RuntimeError(f"Telegram rejected the request{': ' + detail if detail else '.'}") from None
+    except urllib.error.URLError as exc:
+        reason = str(getattr(exc, "reason", "connection failed"))
+        raise RuntimeError(f"Could not connect to Telegram: {reason}") from None
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise RuntimeError("Telegram returned an unreadable response.") from None
+    if not result.get("ok"):
+        detail = str(result.get("description") or "request failed")
+        raise RuntimeError(f"Telegram rejected the request: {detail}")
+    return result
+
+
+def _telegram_get_me(token: str, expected_identity: str) -> dict[str, Any]:
+    result = _telegram_api_request(token, "getMe", b"{}", "application/json")
+    bot = result.get("result") or {}
+    expected = expected_identity.strip().lstrip("@").casefold()
+    actual_id = str(bot.get("id", ""))
+    username = str(bot.get("username", "")).lstrip("@").casefold()
+    if expected and expected not in (actual_id, username):
+        raise RuntimeError("The configured bot ID or username does not match this API token.")
+    return bot
+
+
+def _format_telegram_inr(value: Any) -> str:
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        number = 0.0
+    return f"₹{number:,.2f}"
+
+
+def _render_trade_card(trade: dict[str, Any]) -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+
+    legs = trade.get("exit_legs") or []
+    height = max(520, 355 + len(legs) * 132)
+    image = Image.new("RGB", (1040, height), "#080f1c")
+    draw = ImageDraw.Draw(image)
+    font_paths = {
+        "regular": ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc"],
+        "bold": ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc"],
+    }
+
+    def font(size: int, bold: bool = False):
+        for path in font_paths["bold" if bold else "regular"]:
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+        return ImageFont.load_default()
+
+    f_small, f_body, f_title = font(19), font(23), font(31, True)
+    draw.rounded_rectangle((24, 24, 1016, height - 24), radius=26, fill="#0d1728", outline="#294365", width=2)
+    draw.text((60, 54), "TRADEX  /  TRADE COMPLETED", fill="#73d2ff", font=f_small)
+    position = trade.get("position") or {}
+    symbol = str(position.get("index") or "Trade")
+    strategy = str(position.get("strategy") or "Options position")
+    draw.text((60, 96), f"{symbol}  ·  {strategy}", fill="#f3f7fc", font=f_title)
+    expiry = str(position.get("expiry") or "Expiry unavailable")
+    closed_at = str(trade.get("closed_at") or "")
+    draw.text((60, 145), f"{expiry}   ·   {closed_at}", fill="#9aacc3", font=f_small)
+
+    realized = float(trade.get("realized_pnl") or 0)
+    pnl_color = "#36d399" if realized >= 0 else "#fb7185"
+    pnl_label = f"{ '+' if realized >= 0 else '−'}{_format_telegram_inr(abs(realized))}"
+    draw.rounded_rectangle((700, 70, 972, 143), radius=17, fill="#111f33", outline="#294365", width=1)
+    draw.text((723, 85), pnl_label, fill=pnl_color, font=f_title)
+    draw.text((725, 122), "REALIZED P&L", fill="#91a2b9", font=f_small)
+
+    y = 205
+    for leg in legs:
+        side = str(leg.get("side") or "")
+        strike = str(leg.get("strike") or "")
+        lots = int(leg.get("lots") or 1)
+        entry = float(leg.get("entry_price", leg.get("entry", 0)) or 0)
+        exit_price = float(leg.get("exit_price") or 0)
+        lot_size = float(leg.get("lotSize") or position.get("lot_size") or position.get("units") or 1)
+        leg_pnl = (exit_price - entry) * lots * lot_size
+        change = exit_price - entry
+        color = "#36d399" if change >= 0 else "#fb7185"
+        draw.rounded_rectangle((60, y, 980, y + 112), radius=15, fill="#101d30", outline="#253c5b", width=1)
+        draw.text((84, y + 18), f"{strike} {side}", fill="#f3f7fc", font=f_title)
+        draw.text((420, y + 24), f"{lots} lot{'s' if lots != 1 else ''}", fill="#9aacc3", font=f_body)
+        draw.text((84, y + 70), f"Buy  {_format_telegram_inr(entry)}", fill="#c7d4e5", font=f_body)
+        draw.text((365, y + 70), f"Sell  {_format_telegram_inr(exit_price)}", fill="#c7d4e5", font=f_body)
+        draw.text((665, y + 70), f"{ '+' if change >= 0 else '−'}{_format_telegram_inr(abs(change))} / unit", fill=color, font=f_body)
+        draw.text((840, y + 22), f"P&L { '+' if leg_pnl >= 0 else '−'}{_format_telegram_inr(abs(leg_pnl))}", fill="#36d399" if leg_pnl >= 0 else "#fb7185", font=f_small)
+        y += 132
+
+    if trade.get("exit_reason"):
+        draw.text((60, height - 72), f"Exit reason: {trade['exit_reason']}", fill="#9aacc3", font=f_small)
+    output = io.BytesIO()
+    image.save(output, format="PNG", optimize=True)
+    return output.getvalue()
+
+
+def _send_telegram_photo(token: str, chat_id: str, image_bytes: bytes, caption: str) -> dict[str, Any]:
+    boundary = "----TradeX" + uuid.uuid4().hex
+    fields = {"chat_id": chat_id, "caption": caption}
+    parts = []
+    for name, value in fields.items():
+        parts.extend([
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
+            str(value).encode("utf-8"), b"\r\n",
+        ])
+    parts.extend([
+        f"--{boundary}\r\n".encode(),
+        b'Content-Disposition: form-data; name="photo"; filename="tradex-trade.png"\r\n',
+        b"Content-Type: image/png\r\n\r\n", image_bytes, b"\r\n",
+        f"--{boundary}--\r\n".encode(),
+    ])
+    payload = b"".join(parts)
+    return _telegram_api_request(token, "sendPhoto", payload, f"multipart/form-data; boundary={boundary}")
+
+
+def _send_trade_card_to_telegram(trade: dict[str, Any], test_message: bool = False) -> str:
+    with lock:
+        settings = dict(telegram_settings)
+    if not test_message and not settings.get("enabled"):
+        return "disabled"
+    token = str(settings.get("bot_token", ""))
+    bot_identity = str(settings.get("bot_user_id", ""))
+    chat_id = str(settings.get("chat_id", ""))
+    if not token or not bot_identity or not chat_id:
+        raise RuntimeError("Telegram bot token, bot ID or username, and chat ID are not configured.")
+    bot = _telegram_get_me(token, bot_identity)
+    pnl = float(trade.get("realized_pnl") or 0)
+    symbol = str((trade.get("position") or {}).get("index") or "Trade")
+    caption = f"{symbol} trade completed · {'+' if pnl >= 0 else '−'}{_format_telegram_inr(abs(pnl))} realized P&L"
+    _send_telegram_photo(token, chat_id, _render_trade_card(trade), caption)
+    return str(bot.get("username") or bot.get("id") or "Telegram bot")
+
+
+def _notify_telegram_trade_completed(trade: dict[str, Any]) -> None:
+    try:
+        bot_name = _send_trade_card_to_telegram(trade)
+        if bot_name != "disabled":
+            log_event(f"Completed trade card sent to Telegram via @{bot_name.lstrip('@')}")
+    except Exception as exc:
+        log_event(f"Telegram trade card delivery failed: {exc}", "warning")
+
+
+@app.post("/api/telegram/test")
+def send_telegram_test_card():
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    sample = {
+        "position": {"index": "TradeX Test", "strategy": "Telegram card preview", "expiry": "Preview"},
+        "closed_at": now,
+        "exit_reason": "Settings test",
+        "realized_pnl": 49.0,
+        "exit_legs": [{"strike": "129000", "side": "CE", "lots": 1,
+                        "entry_price": 100.0, "exit_price": 149.0, "lotSize": 1}],
+    }
+    try:
+        bot_name = _send_trade_card_to_telegram(sample, test_message=True)
+    except Exception as exc:
+        return jsonify(error=str(exc)), 502
+    return jsonify(ok=True, bot=bot_name)
+
+
 @app.get("/api/midpoint-alerts")
 def get_midpoint_alert_settings():
     with lock:
@@ -1668,6 +1921,15 @@ def save_closed_trade():
                  realized_pnl, json.dumps(trade, ensure_ascii=False)))
     except sqlite3.IntegrityError:
         return jsonify(error="This position has already been closed."), 409
+    with lock:
+        telegram_enabled = bool(telegram_settings.get("enabled"))
+    if telegram_enabled:
+        threading.Thread(
+            target=_notify_telegram_trade_completed,
+            args=(dict(trade),),
+            name="telegram-trade-card",
+            daemon=True,
+        ).start()
     return jsonify(ok=True, trade=trade)
 
 
