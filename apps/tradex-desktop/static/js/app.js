@@ -21,8 +21,7 @@ let walletSettings = { main_balance: 100000, markets: {} };
 let pairRequirementHistory = null;
 let pairRequirementHistorySaveTimer = null;
 let recentPairRequirementTracking = null;
-let recommendedPairCooldownState = null;
-let recommendedPairSignatureReady = false;
+let walletTradeCooldowns = null;
 let pairAlertConfigs = null;
 let activePairAlertKey = '';
 let activePairAlertContext = null;
@@ -55,14 +54,32 @@ function getPairHistoryWindowSeconds() {
 }
 
 function getPairRequirementHistoryWindowSeconds() {
-  const selectedWindow = getPairHistoryWindowSeconds();
-  const cooldown = getRecommendedPairCooldownState();
-  const lastSwitchAt = Number(cooldown.lastSwitchAt || cooldown.changedAt) || 0;
-  const strikeSetChangedRecently = lastSwitchAt > 0 && Date.now() - lastSwitchAt <= 15 * 60 * 1000;
-  // During fast strike changes, keep a 30-minute reference envelope even when
-  // the selected auto-trade observation window is shorter. The current quote
-  // is always included alongside the persisted samples.
-  return strikeSetChangedRecently ? Math.max(selectedWindow, 1800) : selectedWindow;
+  return getPairHistoryWindowSeconds();
+}
+
+function getWalletTradeCooldowns() {
+  if (walletTradeCooldowns) return walletTradeCooldowns;
+  try {
+    const saved = JSON.parse(localStorage.getItem('tradex.walletTradeCooldowns') || '{}');
+    walletTradeCooldowns = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+  } catch (_) {
+    walletTradeCooldowns = {};
+  }
+  return walletTradeCooldowns;
+}
+
+function walletTradeCooldownUntil(index) {
+  return Number(getWalletTradeCooldowns()[String(index || '').toUpperCase()]) || 0;
+}
+
+function startWalletTradeCooldown(index) {
+  const key = String(index || '').toUpperCase();
+  if (!key) return 0;
+  const until = Date.now() + getAutoTradeCooldownSeconds() * 1000;
+  const cooldowns = getWalletTradeCooldowns();
+  cooldowns[key] = until;
+  try { localStorage.setItem('tradex.walletTradeCooldowns', JSON.stringify(cooldowns)); } catch (_) {}
+  return until;
 }
 
 function tradeWindowLabel(seconds) {
@@ -678,75 +695,6 @@ function savePairAlertConfigs() {
   catch (error) { showToast(`Could not save pair alerts: ${error.message}`, 'error'); }
 }
 
-function getRecommendedPairCooldownState() {
-  if (!recommendedPairCooldownState) {
-    try { recommendedPairCooldownState = JSON.parse(localStorage.getItem('tradex.recommendedPairCooldown') || 'null'); }
-    catch (_) { recommendedPairCooldownState = null; }
-  }
-  return recommendedPairCooldownState || { signature: null, until: 0, changedAt: 0 };
-}
-
-function updateRecommendedPairCooldown(pairs, index, expiry) {
-  const signature = JSON.stringify((pairs || [])
-    .map(pair => `${String(index).toUpperCase()}|${expiry}|${Number(pair.ce)}|${Number(pair.pe)}`)
-    .sort());
-  const previous = getRecommendedPairCooldownState();
-  const now = Date.now();
-  const cooldownSeconds = getAutoTradeCooldownSeconds();
-  const states = previous.states && typeof previous.states === 'object' ? { ...previous.states } : {};
-  // Migrate the previous single-timer format so returning to its current pair
-  // set can reuse the original deadline after this update.
-  if (previous.signature && !states[previous.signature]) {
-    states[previous.signature] = {
-      changedAt: Number(previous.changedAt) || now,
-      until: Number(previous.until) || now,
-      cooldownSeconds: Number(previous.cooldownSeconds) || cooldownSeconds,
-      lastSeenAt: Number(previous.changedAt) || now
-    };
-  }
-
-  const isNewSignature = previous.signature !== signature;
-  const saved = states[signature];
-  let pairState;
-  if (!saved) {
-    pairState = { changedAt: now, cooldownSeconds, until: now + cooldownSeconds * 1000 };
-  } else {
-    const changedAt = Number(saved.changedAt) || now;
-    const savedCooldown = Number(saved.cooldownSeconds) || cooldownSeconds;
-    const until = savedCooldown === cooldownSeconds
-      ? Number(saved.until) || changedAt + cooldownSeconds * 1000
-      : changedAt + cooldownSeconds * 1000;
-    pairState = { changedAt, cooldownSeconds, until };
-  }
-  states[signature] = { ...pairState, lastSeenAt: now };
-
-  // Bound this small cooldown registry independently of the larger rolling
-  // requirement history. Only the most recently active 200 strike sets matter.
-  const boundedStates = Object.fromEntries(Object.entries(states)
-    .sort((a, b) => Number(b[1]?.lastSeenAt || 0) - Number(a[1]?.lastSeenAt || 0))
-    .slice(0, 200));
-  const lastSwitchAt = isNewSignature
-    ? now
-    : Number(previous.lastSwitchAt || previous.changedAt) || now;
-  const next = { signature, ...pairState, lastSwitchAt, states: boundedStates };
-  if (isNewSignature) {
-    const returning = !!saved;
-    showToast(returning
-      ? (pairState.until > now
-        ? `Recommended pairs returned. Resuming their existing observation timer (${Math.ceil((pairState.until - now) / 60000)} min left).`
-        : 'Recommended pairs returned. Their observation period is complete; auto-entry can resume.')
-      : `Recommended pairs changed. Auto-entry is observing prices and requirements for ${tradeWindowLabel(cooldownSeconds)}.`, 'info');
-  }
-  recommendedPairCooldownState = next;
-  recommendedPairSignatureReady = true;
-  try { localStorage.setItem('tradex.recommendedPairCooldown', JSON.stringify(next)); } catch (_) {}
-  return next;
-}
-
-function isRecommendedPairAutoEntryCoolingDown() {
-  return Number(getRecommendedPairCooldownState().until) > Date.now();
-}
-
 function togglePairDiscountFields() {
   const fields = document.getElementById('pairDiscountFields');
   if (fields) fields.hidden = !document.getElementById('pairDiscountAlarmEnabled')?.checked;
@@ -958,6 +906,7 @@ function evaluateWalletAutoTrades(state) {
       targetProfitMode: wallet.take_profit_mode === 'amount' ? 'amount' : 'percent',
       stopLoss: Number(wallet.stop_loss) || 0,
       stopLossMode: wallet.stop_loss_mode === 'amount' ? 'amount' : 'percent',
+      walletCooldownUntil: walletTradeCooldownUntil(index),
     });
     configs[alertKey] = settings;
     const currentRequired = (cp * callLots + pp * putLots) * lotSize;
@@ -1019,6 +968,7 @@ function rearmPairAutoEntryAfterExit(position) {
   if (!index || !(ce > 0 && pe > 0)) return false;
   const settings = getPairAlertConfigs()[`${index}|${expiry}|${ce}|${pe}`];
   if (settings?.walletManaged !== true || settings.autoEntryEnabled !== true || !settings.autoEnter) return false;
+  const cooldownUntil = startWalletTradeCooldown(index);
 
   // Keep this pair's auto-entry opt-in and thresholds. Reset only the state
   // consumed by its completed trade so the next qualifying discount cycle can
@@ -1034,6 +984,8 @@ function rearmPairAutoEntryAfterExit(position) {
   settings.autoEntryAvailable = 0;
   settings.autoEntryBudget = 0;
   savePairAlertConfigs();
+  const remainingSeconds = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+  showToast(`${index} auto-entry cooldown started for ${tradeWindowLabel(remainingSeconds)} after the completed trade.`, 'info');
   return true;
 }
 
@@ -1041,8 +993,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
   const autoEnterEnabled = settings.walletManaged === true && settings.autoEntryEnabled === true && settings.autoEnter === true;
-  const autoEntryCanRun = autoEnterEnabled && (settings.walletManaged === true
-    || (recommendedPairSignatureReady && !isRecommendedPairAutoEntryCoolingDown()));
+  const autoEntryCanRun = autoEnterEnabled && Number(settings.walletCooldownUntil) <= Date.now();
 
   // Older builds marked autoEntryFired before checking whether the paper balance
   // could fund the order. Re-arm those stale flags once so the live trigger can retry.
@@ -1061,9 +1012,8 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const discountMeetsAutoEntryThreshold = settings.autoEntryDiscountMode === 'percent'
     ? discountPercent >= Number(settings.autoEntryDiscount)
     : Number(discount) >= autoEntryThreshold;
-  // Track sustained discounts while the recommendation cooldown is running.
-  // The cooldown still blocks order entry, but once it ends the entry can fire
-  // immediately if the discount has already held for the configured duration.
+  // Keep the discount confirmation timer running through a post-trade cooldown.
+  // If the discount remains valid, entry can resume as soon as the cooldown ends.
   const discountThresholdReached = live && autoEnterEnabled && autoEntryThresholdReady
     && !hasOpenPosition && Number(settings.autoEntryDiscount) > 0 && discountMeetsAutoEntryThreshold;
   const currentRequiredCapital = context
@@ -1850,7 +1800,6 @@ function renderPairs() {
     && !!expiry
     && rows.some(row => String(row.index || '').toUpperCase() === String(name).toUpperCase()
       && String(row.expiry || '') === String(expiry));
-  if (hasResolvedLiveRecommendations) updateRecommendedPairCooldown(pairsToRender, name, expiry);
   const out = [];
   const activeRequirementPairs = [];
 
@@ -4717,8 +4666,8 @@ async function poll() {
       renderOptionsChain();
     } else if (tradeXWorkloads.sections.terminal
         && Object.values(getPairAlertConfigs()).some(settings => settings?.autoEnter === true)) {
-      // Keep the selected pair recommendations and their cooldown fresh while
-      // auto-entry is enabled, even when the user is viewing another section.
+      // Keep selected pair recommendations fresh while wallet auto-entry is
+      // enabled, even when the user is viewing another section.
       renderPairs();
     }
 

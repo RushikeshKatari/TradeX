@@ -274,7 +274,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 
         currentContainer = page("Trading")
         addLabel("AUTO-TRADE & REQUIREMENT HISTORY", x: 18, y: 315, width: 440, size: 11, weight: .bold)
-        addLabel("Auto-trade cooldown", x: 18, y: 275, width: 240, size: 11)
+        addLabel("Cooldown after each trade", x: 18, y: 275, width: 240, size: 11)
         autoTradeCooldownPicker = NSPopUpButton(frame: NSRect(x: 18, y: 240, width: 250, height: 26), pullsDown: false)
         autoTradeCooldownPicker.addItems(withTitles: ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "2 hours", "4 hours"])
         for (index, seconds) in [300, 600, 900, 1800, 3600, 7200, 14400].enumerated() { autoTradeCooldownPicker.item(at: index)?.tag = seconds }
