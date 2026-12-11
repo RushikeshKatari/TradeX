@@ -1,5 +1,6 @@
 Flask
 requests
+certifi
 beautifulsoup4
 playwright
 Pillow<13

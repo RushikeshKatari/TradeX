@@ -5,6 +5,37 @@ import app
 
 
 class OptionChainATMTests(unittest.TestCase):
+    def test_commodity_live_quotes_use_reused_session_and_short_timeout(self):
+        session = unittest.mock.Mock()
+        session.post.return_value.json.return_value = {
+            "ce-token": {"ltp": 123.5}, "pe-token": {"ltp": 234.5}
+        }
+        contracts = [
+            {"strikePrice": 100000, "ce": {"token": "ce-token"}, "pe": {"token": "pe-token"}}
+        ]
+        page_data = {"props": {"pageProps": {"data": {
+            "company": {"liveData": {"ltp": 1000}},
+            "optionChain": {"aggregatedDetails": {"currentExpiry": "2026-12-29"},
+                            "optionContracts": contracts},
+        }}}}
+        with patch.object(groww_scraper, "_extract_next_data", return_value=page_data), \
+             patch("requests.Session.get") as mock_get:
+            mock_get.return_value.text = "<html></html>"
+            mock_get.return_value.raise_for_status = lambda: None
+            with patch.object(groww_scraper, "_make_session", return_value=session):
+                result = groww_scraper.fetch_option_chain("mcx_goldm", commodity=True, timeout=20)
+
+        session.post.assert_called_once()
+        self.assertEqual(session.post.call_args.kwargs["timeout"], 5)
+        self.assertEqual(result["rows"][0]["call"], "123.5")
+        self.assertEqual(result["rows"][0]["put"], "234.5")
+
+    def test_groww_tls_context_uses_certifi_bundle(self):
+        with patch.object(groww_scraper.ssl, "create_default_context") as create_context, \
+             patch("certifi.where", return_value="/tmp/test-ca.pem"):
+            groww_scraper._groww_tls_context()
+        create_context.assert_called_once_with(cafile="/tmp/test-ca.pem")
+
     def test_groww_scraper_filters_10_above_and_10_below_atm(self):
         # Create 50 mock contracts with strikes 70000 to 74900 (step 100)
         mock_contracts = []

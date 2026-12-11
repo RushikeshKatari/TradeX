@@ -1,7 +1,7 @@
 """
 Local requests shim — provides the subset of the requests API used by this project.
 Uses urllib under the hood so no third-party packages are required.
-Supports: get(), Session, HTTPAdapter-style retry, raise_for_status(), .text, .json()
+Supports: get(), post(), Session, HTTPAdapter-style retry, raise_for_status(), .text, .json()
 """
 import gzip
 import json as _json
@@ -34,15 +34,20 @@ class Response:
         return _json.loads(self.text)
 
 
-def _do_request(url: str, headers: dict, timeout: int) -> Response:
+def _do_request(url: str, headers: dict, timeout: int, method: str = "GET",
+                data: Optional[bytes] = None) -> Response:
     # Remove Accept-Encoding so urllib handles decompression automatically
     safe_headers = {k: v for k, v in headers.items()
                     if k.lower() not in ("accept-encoding",)}
-    req = urllib.request.Request(url, headers=safe_headers)
+    req = urllib.request.Request(url, data=data, headers=safe_headers, method=method)
     resp = Response()
     resp.url = url
     try:
-        ctx = ssl._create_unverified_context()
+        try:
+            import certifi
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except (ImportError, OSError):
+            ctx = ssl.create_default_context()
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             resp.status_code = r.getcode()
             resp.headers = dict(r.headers)
@@ -110,6 +115,17 @@ class Session:
                 continue
             break
         return last_resp
+
+    def post(self, url: str, data=None, json=None, headers: Optional[dict] = None,
+             timeout: int = 15, **kwargs) -> Response:
+        """Send a single POST request, matching the subset used by Groww."""
+        merged = {**self.headers, **(headers or {})}
+        if json is not None:
+            data = _json.dumps(json).encode("utf-8")
+            merged.setdefault("Content-Type", "application/json")
+        elif isinstance(data, str):
+            data = data.encode("utf-8")
+        return _do_request(url, merged, timeout, method="POST", data=data)
 
     def __enter__(self):
         return self

@@ -21,10 +21,11 @@ fetch_spot_price(symbol, exchange) → float
 """
 
 import json
+import logging
 import re
 import time
-import logging
 import subprocess
+import ssl
 import urllib.request
 from datetime import datetime
 from typing import Optional
@@ -54,6 +55,18 @@ GROWW_HEADERS = {
 
 SPOT_API_BASE = "https://groww.in/v1/api/stocks_data/v1/accord_points"
 GROWW_OPTIONS_BASE = "https://groww.in/options"
+
+
+def _groww_tls_context() -> ssl.SSLContext:
+    """Prefer the operating system CA store, with certifi as a fallback."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except (ImportError, OSError):
+        return ssl.create_default_context()
+
+
+_GROWW_TLS_CONTEXT = _groww_tls_context()
 
 # slug → (exchange, symbol for spot API)
 INDEX_META = {
@@ -183,7 +196,8 @@ def fetch_option_chain(
         url += "?" + "&".join(query)
 
     log.info("Fetching Groww option chain: %s", url)
-    html = _fetch_html(url, session=session, timeout=timeout)
+    sess = session or _make_session()
+    html = _fetch_html(url, session=sess, timeout=timeout)
     data = _extract_next_data(html)
 
     page_data = data["props"]["pageProps"]["data"]
@@ -244,7 +258,8 @@ def fetch_option_chain(
         contracts = [c for c in contracts if int(c.get("strikePrice", 0) or 0) // 100 in selected]
 
     if commodity and contracts:
-        _refresh_commodity_live_prices(contracts, url, timeout)
+        # Keep best-effort live quote refreshes from delaying the chain page.
+        _refresh_commodity_live_prices(contracts, url, min(timeout, 5), session=sess)
 
     rows = []
     for contract in contracts:
@@ -357,7 +372,8 @@ def _safe_ltp(contract_side: dict) -> str:
     return ""
 
 
-def _refresh_commodity_live_prices(contracts: list, page_url: str, timeout: int) -> None:
+def _refresh_commodity_live_prices(contracts: list, page_url: str, timeout: int,
+                                  session: Optional["requests.Session"] = None) -> None:
     """Fetch MCX option quotes from Groww's live batch endpoint.
 
     Commodity option prices can be zero in the page's embedded Next.js data
@@ -381,8 +397,18 @@ def _refresh_commodity_live_prices(contracts: list, page_url: str, timeout: int)
         "Content-Type": "application/json",
     })
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
-            prices = json.loads(response.read().decode("utf-8"))
+        if session is not None:
+            response = session.post(endpoint, data=payload, headers={
+                "Origin": "https://groww.in",
+                "Referer": page_url,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            }, timeout=timeout)
+            response.raise_for_status()
+            prices = response.json()
+        else:
+            with urllib.request.urlopen(req, timeout=timeout, context=_GROWW_TLS_CONTEXT) as response:
+                prices = json.loads(response.read().decode("utf-8"))
     except Exception as exc:
         log.warning("Commodity live quote refresh failed: %s", exc)
         return

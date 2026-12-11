@@ -3971,9 +3971,22 @@ async function exitPnlPosition(id, options = {}) {
     showPageTab('terminal');
     showToast('Paper trade exited and saved to local trade history.', 'success');
   } catch (err) {
-    showToast(`Could not save exit: ${err.message}`, 'error');
+    // A different tab or an earlier request may already have persisted this
+    // position's exit. The backend enforces one closed record per position id;
+    // reconcile the stale local open card instead of retrying it every poll.
+    if (/already been closed/i.test(String(err.message || ''))) {
+      pnlPositions = pnlPositions.filter(item => String(item.id) !== positionKey);
+      localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
+      if (options.automatic) rearmPairAutoEntryAfterExit(position);
+      renderPnl();
+      await loadClosedTrades();
+      updateTerminalBalanceDisplay();
+      renderPairs();
+    } else {
+      showToast(`Could not save exit: ${err.message}`, 'error');
+    }
   } finally {
-    safeExitBusyPositions.delete(String(id));
+    safeExitBusyPositions.delete(positionKey);
   }
 }
 

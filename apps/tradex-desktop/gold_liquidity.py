@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import html
 import re
+import ssl
 import threading
 import time
 import urllib.parse
@@ -12,11 +13,14 @@ from datetime import date, datetime, time as day_time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import certifi
+
 IST = ZoneInfo("Asia/Kolkata")
 MAX_CANDLES = 60_000
 CACHE_SECONDS = 60
 _CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 _CACHE_LOCK = threading.RLock()
+_TLS_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 TIMEFRAMES = {
     "1m": {"ms": 60_000, "binance": "1m", "bybit": "1", "okx": "1m", "gate": "1m"},
@@ -44,7 +48,7 @@ def _get_json(url: str) -> Any:
         "Accept": "application/json",
     })
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=20, context=_TLS_CONTEXT) as response:
             return json.loads(response.read().decode("utf-8"))
     except Exception as exc:
         raise RuntimeError(f"Exchange request failed: {exc}") from exc

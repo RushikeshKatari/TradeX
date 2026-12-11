@@ -1,10 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP="$ROOT/TradeX.app"
+APP="${TRADEX_APP_PATH:-$ROOT/TradeX.app}"
 RES="$APP/Contents/Resources"
-RUNTIME="$HOME/Library/Application Support/TradeX/runtime/.venv"
-PLAYWRIGHT_CACHE="$HOME/Library/Caches/ms-playwright"
+RUNTIME="${TRADEX_RUNTIME:-$HOME/Library/Application Support/TradeX/runtime/.venv}"
+PLAYWRIGHT_CACHE="${TRADEX_PLAYWRIGHT_CACHE:-$HOME/Library/Caches/ms-playwright}"
 if [[ ! -d "$RUNTIME" ]]; then
   echo "TradeX runtime not found at $RUNTIME. Run install_macos.sh first." >&2
   exit 1
@@ -27,7 +27,9 @@ if [[ -z "$LOGO_PYTHON" ]] || ! "$LOGO_PYTHON" -c 'import PIL' >/dev/null 2>&1; 
   echo "Pillow is required to generate app icons. Install requirements.txt and retry." >&2
   exit 1
 fi
-"$LOGO_PYTHON" "$ROOT/generate_logo_assets.py"
+if [[ ! -f "$ROOT/assets/TradeX.icns" ]]; then
+  "$LOGO_PYTHON" "$ROOT/generate_logo_assets.py"
+fi
 cp "$ROOT/assets/TradeX.icns" "$RES/TradeX.icns"
 cp "$ROOT/assets/TradeX-Logo-Source.png" "$RES/TradeX-Logo-Source.png"
 cp "$ROOT/app.py" "$ROOT/chart_analyzer.py" "$ROOT/technical_analysis.py" "$ROOT/market_intelligence.py" "$ROOT/gold_liquidity.py" "$ROOT/groww_scraper.py" "$ROOT/scan_all_strikes_to_sheets.py" "$ROOT/sweep_and_extract_groww.py" "$ROOT/groww_interactive_chart_scanner.py" "$ROOT/ocr_number_extractor.py" "$ROOT/requirements.txt" "$RES/backend/"
@@ -64,6 +66,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-xcrun swiftc -parse-as-library "$ROOT/packaging/TradeXApp.swift" -o "$APP/Contents/MacOS/TradeX" -framework AppKit -framework WebKit
+SWIFT_MODULE_CACHE="${TMPDIR:-/tmp}/tradex-swift-module-cache"
+mkdir -p "$SWIFT_MODULE_CACHE"
+xcrun swiftc -module-cache-path "$SWIFT_MODULE_CACHE" -parse-as-library "$ROOT/packaging/TradeXApp.swift" -o "$APP/Contents/MacOS/TradeX" -framework AppKit -framework WebKit
 chmod +x "$APP/Contents/MacOS/TradeX"
 echo "Built $APP"
