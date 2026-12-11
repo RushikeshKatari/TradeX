@@ -88,6 +88,21 @@ function showToast(message, type = 'info') {
   }, 3500);
 }
 
+function shouldNotifyAlertOnce(key, cooldownMs = 60_000) {
+  const storageKey = 'tradex.alertNotificationTimes';
+  const now = Date.now();
+  let times = {};
+  try { times = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; } catch (_) {}
+  const lastSent = Number(times[key]) || 0;
+  if (now - lastSent < cooldownMs) return false;
+  times[key] = now;
+  for (const [savedKey, sentAt] of Object.entries(times)) {
+    if (now - Number(sentAt) > 24 * 60 * 60 * 1000) delete times[savedKey];
+  }
+  try { localStorage.setItem(storageKey, JSON.stringify(times)); } catch (_) {}
+  return true;
+}
+
 // API Helper
 async function api(path, body) {
   const r = await fetch(path, {
@@ -1169,9 +1184,13 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
       ? `${Number(settings.discountThreshold)}% (₹${formatMoney(alarmThreshold)})`
       : `₹${formatMoney(settings.discountThreshold)}`;
     const message = `${label}: discount ₹${formatMoney(discount)} reached your ${configuredThreshold} alert.`;
-    showToast(`🔔 ${message}`, 'success');
-    if (entryAlertSoundReady && !entryAlertMuted) playMidpointAlertSound();
-    if ('Notification' in window && Notification.permission === 'granted') new Notification('TradeX pair discount alert', { body: message });
+    if (shouldNotifyAlertOnce(`pair-discount:${alertKey}`)) {
+      showToast(`🔔 ${message}`, 'success');
+      if (entryAlertSoundReady && !entryAlertMuted) playMidpointAlertSound();
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('TradeX pair discount alert', { body: message, tag: `tradex-pair-${alertKey}`, renotify: false });
+      }
+    }
   } else if (!reached && settings.alarmFired) {
     settings.alarmFired = false;
     savePairAlertConfigs();
@@ -1484,10 +1503,11 @@ function updateMidpointEntryAlert(name, expiry, spot, strikes, live) {
   localStorage.setItem('tradex.centerEntryDetails', JSON.stringify(entryAlertDetails));
   entryAlertMuted = false;
   setMidpointLiveBanner(true, message, false);
-  showToast(message, 'success');
+  const shouldNotify = shouldNotifyAlertOnce(`midpoint:${key}`);
+  if (shouldNotify) showToast(message, 'success');
   startMidpointAlertSound();
-  if ('Notification' in window && Notification.permission === 'granted') {
-    new Notification('TradeX · Midpoint entry zone', { body: message, tag: `tradex-entry-${key}` });
+  if (shouldNotify && 'Notification' in window && Notification.permission === 'granted') {
+    new Notification('TradeX · Midpoint entry zone', { body: message, tag: `tradex-entry-${key}`, renotify: false });
   }
 }
 
@@ -3439,10 +3459,12 @@ function renderPnl(force = true) {
     if (hit && !p.alerted) {
       p.alerted = true;
       changed = true;
-      showToast(`🎯 TARGET HIT: ${p.index} reached ₹${formatMoney(currentVal)}!`, 'success');
-      if ('Notification' in window && Notification.permission === 'granted') {
+      const targetAlertKey = `position-target:${p.id}`;
+      if (shouldNotifyAlertOnce(targetAlertKey)) showToast(`🎯 TARGET HIT: ${p.index} reached ₹${formatMoney(currentVal)}!`, 'success');
+      if (shouldNotifyAlertOnce(`${targetAlertKey}:desktop`) && 'Notification' in window && Notification.permission === 'granted') {
         new Notification(`Target Reached · ${p.index}`, {
-          body: `Position value reached ₹${formatMoney(currentVal)} (Target: ₹${formatMoney(p.target)})`
+          body: `Position value reached ₹${formatMoney(currentVal)} (Target: ₹${formatMoney(p.target)})`,
+          tag: `tradex-target-${p.id}`, renotify: false
         });
       }
     } else if (!hit && p.alerted) {
