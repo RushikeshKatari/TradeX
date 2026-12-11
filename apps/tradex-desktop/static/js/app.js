@@ -995,6 +995,33 @@ function hasOpenPairPosition(context) {
   });
 }
 
+function rearmPairAutoEntryAfterExit(position) {
+  const index = String(position?.index || '').toUpperCase();
+  const expiry = String(position?.expiry || '');
+  const legs = Array.isArray(position?.legs) ? position.legs : [];
+  const ce = Number(legs.find(leg => String(leg.type || leg.key || '').toUpperCase() === 'CE')?.strike ?? position?.callStrike);
+  const pe = Number(legs.find(leg => String(leg.type || leg.key || '').toUpperCase() === 'PE')?.strike ?? position?.putStrike);
+  if (!index || !(ce > 0 && pe > 0)) return false;
+  const settings = getPairAlertConfigs()[`${index}|${expiry}|${ce}|${pe}`];
+  if (!settings?.autoEnter) return false;
+
+  // Keep this pair's auto-entry opt-in and thresholds. Reset only the state
+  // consumed by its completed trade so the next qualifying discount cycle can
+  // start a fresh confirmation timer and enter again.
+  settings.autoEntryFired = false;
+  settings.autoEntryFiredAt = 0;
+  settings.autoEntryThresholdSince = 0;
+  settings.autoEntryCountdownUntil = 0;
+  settings.autoEntryBlocked = false;
+  settings.autoEntryBlockReason = '';
+  settings.autoEntryBlockNotified = false;
+  settings.autoEntryRequired = 0;
+  settings.autoEntryAvailable = 0;
+  settings.autoEntryBudget = 0;
+  savePairAlertConfigs();
+  return true;
+}
+
 function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
@@ -3923,6 +3950,7 @@ async function exitPnlPosition(id, options = {}) {
     });
     closedPnlTrades.unshift(result.trade);
     pnlPositions = pnlPositions.filter(item => String(item.id) !== String(id));
+    rearmPairAutoEntryAfterExit(position);
     localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
     renderPnl();
     renderClosedTrades();
