@@ -140,10 +140,10 @@
 
           <div class="pair-finder-controls">
             <div class="pair-budget-control">
-              <label for="pairBudgetNumber">Budget used for recommendations (₹)</label>
+              <label id="pairBudgetLabel" for="pairBudgetNumber">Budget for selected market (₹)</label>
               <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="0" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Available ₹<span id="pairBudgetMaximum">0.00</span></span></div>
               <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="1" step="any" value="0" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
-              <div class="form-hint">Recommendations use the lower of this budget and your available paper balance.</div>
+              <div class="form-hint">Each market keeps its own recommendation budget. Trades also stay within your available paper balance.</div>
             </div>
             <div class="pair-sort-control">
               <label for="pairSortFilter">Filter</label>

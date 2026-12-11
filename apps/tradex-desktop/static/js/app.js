@@ -157,13 +157,16 @@ async function init() {
     const sortSelect = document.getElementById('pairSortFilter');
     if (sortSelect) sortSelect.value = savedSort;
     const savedPairBudget = localStorage.getItem('tradex.pairBudget');
-    const pairBudgetInput = document.getElementById('pairBudget');
-    if (savedPairBudget && pairBudgetInput) {
-      pairBudgetInput.value = savedPairBudget;
-      pairBudgetInput.dataset.userSet = 'true';
-      const typedBudget = document.getElementById('pairBudgetNumber');
-      if (typedBudget) { typedBudget.value = savedPairBudget; typedBudget.dataset.userSet = 'true'; }
+    if (savedPairBudget !== null) {
+      const budgets = readPairMarketBudgets();
+      const legacyMarket = String(savedIndex || chosen).toUpperCase();
+      if (!Object.prototype.hasOwnProperty.call(budgets, legacyMarket)) {
+        budgets[legacyMarket] = Math.max(0, Number(savedPairBudget) || 0);
+        localStorage.setItem('tradex.pairBudgets', JSON.stringify(budgets));
+      }
+      localStorage.removeItem('tradex.pairBudget');
     }
+    syncPairBudgetControls(chosen);
 
     await poll();
   } catch (err) {
@@ -386,8 +389,51 @@ function selectPairIndex(name) {
   if (recenterTimer) clearTimeout(recenterTimer);
 
   refreshIndexChooser();
+  updateTerminalBalanceDisplay();
   renderPairs();
   renderOptionsChain();
+}
+
+function readPairMarketBudgets() {
+  try {
+    const value = JSON.parse(localStorage.getItem('tradex.pairBudgets') || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function savePairMarketBudget(index, amount) {
+  if (!index) return;
+  const budgets = readPairMarketBudgets();
+  budgets[String(index).toUpperCase()] = Math.max(0, Math.min(100000000, Number(amount) || 0));
+  localStorage.setItem('tradex.pairBudgets', JSON.stringify(budgets));
+}
+
+function syncPairBudgetControls(index = getSelectedPairIndex()) {
+  const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+  const budgets = readPairMarketBudgets();
+  const key = String(index || '').toUpperCase();
+  const storedBudget = Object.prototype.hasOwnProperty.call(budgets, key) && Number.isFinite(Number(budgets[key]))
+    ? Math.max(0, Number(budgets[key])) : null;
+  const selected = storedBudget == null ? available : Math.min(storedBudget, available);
+  const label = document.getElementById('pairBudgetLabel');
+  const name = (cfg.indices || []).find(item => String(item.name).toUpperCase() === key)?.display_name || index || 'selected market';
+  if (label) label.textContent = `Budget for ${name} (₹)`;
+  const slider = document.getElementById('pairBudget');
+  const typed = document.getElementById('pairBudgetNumber');
+  if (slider) {
+    slider.max = String(Math.max(1, available));
+    slider.value = String(selected);
+    slider.dataset.userSet = storedBudget == null ? 'false' : 'true';
+  }
+  if (typed) {
+    typed.max = String(available);
+    typed.value = String(selected);
+    typed.dataset.userSet = storedBudget == null ? 'false' : 'true';
+  }
+  const maximum = document.getElementById('pairBudgetMaximum');
+  if (maximum) maximum.textContent = formatMoney(available);
 }
 
 function setBudgetPreset(amt) {
@@ -399,7 +445,7 @@ function setBudgetPreset(amt) {
     budgetInput.dataset.userSet = 'true';
     const typedBudget = document.getElementById('pairBudgetNumber');
     if (typedBudget) { typedBudget.value = String(selected); typedBudget.dataset.userSet = 'true'; }
-    localStorage.setItem('tradex.pairBudget', String(selected));
+    savePairMarketBudget(getSelectedPairIndex(), selected);
     updateTerminalBalanceDisplay();
     renderPairs();
   }
@@ -419,7 +465,7 @@ function setPairBudgetCustom(input) {
     slider.dataset.userSet = 'true';
   }
   if (typedBudget) { typedBudget.value = String(selected); typedBudget.dataset.userSet = 'true'; }
-  localStorage.setItem('tradex.pairBudget', String(selected));
+  savePairMarketBudget(getSelectedPairIndex(), selected);
   renderPairs();
 }
 
@@ -983,7 +1029,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
     ? (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize)
     : Number(settings.autoEntryRequired) || 0;
   const currentAvailableCapital = Math.max(0, paperAvailableBalance());
-  const currentRecommendationBudget = getPairRecommendationBudget(currentAvailableCapital);
+  const currentRecommendationBudget = getPairRecommendationBudget(currentAvailableCapital, context?.index);
   // Clear stale blocked status as soon as this discount is no longer active,
   // the pair is already open, or the current balance and budget can fund it.
   if (settings.autoEntryBlocked && (hasOpenPosition || !discountThresholdReached
@@ -1073,7 +1119,7 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
           settings.autoEntryThresholdSince = 0;
           settings.autoEntryBlocked = true;
           const availableNow = Math.max(0, paperAvailableBalance());
-          const budgetNow = getPairRecommendationBudget(availableNow);
+          const budgetNow = getPairRecommendationBudget(availableNow, context?.index);
           settings.autoEntryRequired = requiredCapital;
           settings.autoEntryAvailable = availableNow;
           settings.autoEntryBudget = budgetNow;
@@ -1138,7 +1184,7 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
     const callPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(callStrike))?.call) || 0;
     const putPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(putStrike))?.put) || 0;
     const lot = Number(lotSize) || 1;
-    const budget = getPairRecommendationBudget(paperAvailableBalance());
+    const budget = getPairRecommendationBudget(paperAvailableBalance(), indexName);
     const nextCost = (nextLots * callPrice + nextLots * putPrice) * lot;
     if (Number(delta) > 0 && callPrice > 0 && putPrice > 0 && nextCost > budget + 0.005) {
       showToast(`That adjustment needs ₹${formatMoney(nextCost)}; the pair budget is ₹${formatMoney(budget)} based on available funds.`, 'error');
@@ -1180,26 +1226,11 @@ function getLatestExpiry(indexName, rows) {
 }
 
 function updateTerminalBalanceDisplay() {
-  const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+  syncPairBudgetControls();
   const budgetInput = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
-  let recommendationBudget = Number(typedBudget?.value ?? budgetInput?.value);
-  if (!Number.isFinite(recommendationBudget) || recommendationBudget < 0) recommendationBudget = available;
-  recommendationBudget = Math.min(recommendationBudget, available);
-  if (budgetInput) {
-    if (budgetInput.dataset.userSet !== 'true') recommendationBudget = available;
-    budgetInput.max = String(Math.max(1, available));
-    budgetInput.value = String(recommendationBudget);
-    budgetInput.disabled = false;
-  }
-  if (typedBudget) {
-    if (typedBudget.dataset.userSet !== 'true') recommendationBudget = available;
-    typedBudget.value = String(recommendationBudget);
-    typedBudget.max = String(available);
-    typedBudget.disabled = false;
-  }
-  const budgetMaximum = document.getElementById('pairBudgetMaximum');
-  if (budgetMaximum) budgetMaximum.textContent = formatMoney(available);
+  if (budgetInput) budgetInput.disabled = false;
+  if (typedBudget) typedBudget.disabled = false;
 }
 
 let entryAlertAudioContext = null;
@@ -1578,8 +1609,7 @@ function renderPairs() {
   const indexRows = rows.filter(x => x.index === name && (!expiry || String(x.expiry) === String(expiry)));
   const availableStrikes = Array.from(new Set(indexRows.map(r => Number(r.strike)).filter(n => n > 0))).sort((a, b) => a - b);
   const availableFunds = Math.max(0, paperAvailableBalance());
-  const enteredBudget = Number(document.getElementById('pairBudget')?.value);
-  const budget = Number.isFinite(enteredBudget) ? Math.min(availableFunds, Math.max(0, enteredBudget)) : availableFunds;
+  const budget = getPairRecommendationBudget(availableFunds, name);
   if (isCommodity && availableStrikes.length > 1) {
     const counts = new Map();
     for (let i = 1; i < availableStrikes.length; i++) {
@@ -3572,13 +3602,13 @@ function paperAvailableBalance() {
   return paperAccountBalance + realizedPnlTotal() - openCapitalTotal();
 }
 
-function getPairRecommendationBudget(available = paperAvailableBalance()) {
-  const input = document.getElementById('pairBudget');
-  const raw = String(input?.value ?? '').trim();
+function getPairRecommendationBudget(available = paperAvailableBalance(), index = getSelectedPairIndex()) {
   const availableFunds = Math.max(0, Number(available) || 0);
-  if (!raw) return availableFunds;
+  const budgets = readPairMarketBudgets();
+  const raw = budgets[String(index || '').toUpperCase()];
   const value = Number(raw);
-  return Number.isFinite(value) && value >= 0 ? Math.min(value, availableFunds) : availableFunds;
+  return raw !== undefined && Number.isFinite(value) && value >= 0
+    ? Math.min(value, availableFunds) : availableFunds;
 }
 
 let portfolioChartRange = ['1H', '1D', '1W', '1M', 'ALL'].includes(localStorage.getItem('tradex.portfolioPnlRange'))
@@ -3898,9 +3928,10 @@ async function exitPnlPosition(id, options = {}) {
     renderClosedTrades();
     await loadPaperAccount();
     // A closed trade changes realized P&L and therefore available paper funds.
-    // Recompute recommendations using the full updated balance and return to
+    // Refresh the selected market's budget against that balance and return to
     // Terminal & Pairs after every manual or automatic exit.
-    setBudgetPreset(paperAvailableBalance());
+    updateTerminalBalanceDisplay();
+    renderPairs();
     showPageTab('terminal');
     showToast('Paper trade exited and saved to local trade history.', 'success');
   } catch (err) {
@@ -4080,7 +4111,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   };
   const requiredCapital = pnlPositionInvestment(position);
   const available = Math.max(0, paperAvailableBalance());
-  const selectedBudget = getPairRecommendationBudget(available);
+  const selectedBudget = getPairRecommendationBudget(available, index);
   if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
     showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
     return false;
