@@ -877,8 +877,9 @@ function evaluateConfiguredPairAlerts(state) {
   }
 }
 
-function walletStrategyOffsets(strategy) {
-  return ({ alpha: [0, 0], beta: [-50, -50], gamma: [0, -50] })[String(strategy || '').toLowerCase()] || null;
+function walletStrategyOffsets(strategy, wallet = {}) {
+  const step = Math.max(1, Number(wallet.strike_step) || 50);
+  return ({ alpha: [0, 0], beta: [-step, -step], gamma: [0, -step] })[String(strategy || '').toLowerCase()] || null;
 }
 
 function nearestWalletStrike(target, strikes) {
@@ -900,7 +901,7 @@ function evaluateWalletAutoTrades(state) {
   for (const [marketName, wallet] of Object.entries(markets)) {
     const index = String(marketName || '').toUpperCase();
     if (!wallet?.enabled || wallet.auto_entry_enabled !== true) continue;
-    const offsets = walletStrategyOffsets(wallet.strategy);
+    const offsets = walletStrategyOffsets(wallet.strategy, wallet);
     if (!offsets || !(Number(wallet.auto_discount) > 0)) continue;
     const marketRows = rows.filter(row => String(row.index || '').toUpperCase() === index && row.expiry);
     const expiries = [...new Set(marketRows.map(row => String(row.expiry)))].sort();
@@ -1069,7 +1070,12 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
     ? (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize)
     : Number(settings.autoEntryRequired) || 0;
   const currentAvailableCapital = Math.max(0, paperAvailableBalance());
-  const currentRecommendationBudget = getPairRecommendationBudget(currentAvailableCapital, context?.index);
+  // Wallet auto-entry uses the shared remaining paper balance plus this
+  // market's wallet cap. Ignore the dashboard's older per-market slider value,
+  // which can stay artificially low after another market opens a position.
+  const currentRecommendationBudget = settings.walletManaged === true
+    ? getMarketPaperAvailableBalance(context?.index, currentAvailableCapital)
+    : getPairRecommendationBudget(currentAvailableCapital, context?.index);
   // Clear stale blocked status as soon as this discount is no longer active,
   // the pair is already open, or the current balance and budget can fund it.
   if (settings.autoEntryBlocked && (hasOpenPosition || !discountThresholdReached
@@ -1152,14 +1158,16 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
         : null;
       setTimeout(() => {
         const entered = addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
-          context.cp, context.pp, context.callLots, context.putLots, context.lotSize, safeExit);
+          context.cp, context.pp, context.callLots, context.putLots, context.lotSize, safeExit, settings.walletManaged === true);
         if (!entered) {
           settings.autoEntryFired = false;
           settings.autoEntryFiredAt = 0;
           settings.autoEntryThresholdSince = 0;
           settings.autoEntryBlocked = true;
           const availableNow = Math.max(0, paperAvailableBalance());
-          const budgetNow = getPairRecommendationBudget(availableNow, context?.index);
+          const budgetNow = settings.walletManaged === true
+            ? getMarketPaperAvailableBalance(context?.index, availableNow)
+            : getPairRecommendationBudget(availableNow, context?.index);
           settings.autoEntryRequired = requiredCapital;
           settings.autoEntryAvailable = availableNow;
           settings.autoEntryBudget = budgetNow;
@@ -1700,12 +1708,24 @@ function renderPairs() {
 
     // Strictly enforce the 1:1.3 budget allocation rule
     const best = findAffordableLots(cp, pp, lot, budget);
+    // Hide a strategy candidate unless this market's available budget can fund
+    // at least one valid lot combination. This applies to commodities too.
     if (!best) return;
 
     seenPairKeys.add(key);
 
     const ceDiff = ceStrike - center;
     const peDiff = peStrike - center;
+    const marketWallet = latestState?.wallet_settings?.markets?.[name] || {};
+    const strategyStep = Math.max(1, Number(marketWallet.strike_step) || interval);
+    const strategyPairs = [
+      { name: 'Alpha', offsets: [0, 0] },
+      { name: 'Beta', offsets: [-strategyStep, -strategyStep] },
+      { name: 'Gamma', offsets: [0, -strategyStep] }
+    ];
+    const strategyName = strategyPairs.find(strategy =>
+      nearestWalletStrike(center + strategy.offsets[0], availableStrikes) === ceStrike
+      && nearestWalletStrike(center + strategy.offsets[1], availableStrikes) === peStrike)?.name || '';
     const isSymmetric = (ceDiff === -peDiff && ceDiff > 0);
     const isEquidistant = Math.abs(ceDiff) === Math.abs(peDiff) && (ceDiff !== 0 || peDiff !== 0);
     const isPrimarySide = (ceDiff >= 0 && peDiff <= 0);
@@ -1717,6 +1737,8 @@ function renderPairs() {
       pe: peStrike,
       ceDiff,
       peDiff,
+      strategyName,
+      strategyStep,
       cp,
       pp,
       crow,
@@ -1895,7 +1917,15 @@ function renderPairs() {
     const ps = pu ? new URL(pu).pathname.split('/').pop() : `${name}${pe}PE`;
 
     let distHtml = '';
-    if (p.isSymmetric) {
+    if (p.strategyName) {
+      const offset = p.strategyStep;
+      const ceOffset = p.strategyName === 'Beta' ? `−${offset}` : '0';
+      const peOffset = p.strategyName === 'Alpha' ? '0' : `−${offset}`;
+      distHtml = `
+        <div style="font-size: 11px; font-weight: 700; color: #38bdf8; margin-bottom: 8px;">
+          ${p.strategyName} <span style="font-size: 10px; font-weight: 600; color: var(--text-muted);">· ${ceOffset} CE / ${peOffset} PE</span>
+        </div>`;
+    } else if (p.isSymmetric) {
       distHtml = `
         <div style="font-size: 11px; font-weight: 700; color: #38bdf8; margin-bottom: 8px;">
           ±${p.equiDist} pts <span style="font-size: 9px; padding: 1px 5px; background: rgba(56, 189, 248, 0.15); border-radius: 3px; font-weight: 800;">EQUI</span>
@@ -4140,7 +4170,7 @@ function savePnlPosition() {
   showToast('Options position saved!', 'success');
 }
 
-function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEntry, putEntry, callLots, putLots, lotSize, safeExit = null) {
+function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEntry, putEntry, callLots, putLots, lotSize, safeExit = null, walletAutoEntry = false) {
   const index = decodeURIComponent(encodedIndex);
   const expiry = decodeURIComponent(encodedExpiry);
   const rows = latestState?.rows || [];
@@ -4169,7 +4199,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   };
   const requiredCapital = pnlPositionInvestment(position);
   const available = getMarketPaperAvailableBalance(index);
-  const selectedBudget = getPairRecommendationBudget(available, index);
+  const selectedBudget = walletAutoEntry ? available : getPairRecommendationBudget(available, index);
   if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
     showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
     return false;

@@ -2062,7 +2062,6 @@ def _wallet_settings_with_main_balance() -> dict[str, Any]:
     result = {**wallet_settings, "main_balance": float(row[0]) if row else 100000.0}
     result["markets"] = {name: dict(settings) for name, settings in wallet_settings["markets"].items()}
     rows = state.get("rows", []) if not state.get("is_cached") else []
-    strategy_offsets = {"alpha": (0, 0), "beta": (-50, -50), "gamma": (0, -50)}
     for name, market in result["markets"].items():
         market_rows = [item for item in rows if str(item.get("index", "")).upper() == name and item.get("expiry")]
         expiries = sorted({str(item.get("expiry")) for item in market_rows})
@@ -2072,6 +2071,13 @@ def _wallet_settings_with_main_balance() -> dict[str, Any]:
         expiry_rows = [item for item in market_rows if str(item.get("expiry")) == expiries[0]]
         strikes = sorted({float(item.get("strike")) for item in expiry_rows
                           if _wallet_number(item.get("strike")) and float(item.get("strike")) > 0})
+        strike_steps: dict[float, int] = {}
+        for previous, current in zip(strikes, strikes[1:]):
+            step = round((current - previous) * 100) / 100
+            if step > 0:
+                strike_steps[step] = strike_steps.get(step, 0) + 1
+        strike_step = max(strike_steps, key=lambda step: (strike_steps[step], -step)) if strike_steps else 50.0
+        market["strike_step"] = strike_step
         quote = state.get("underlying_prices", {}).get(name, 0)
         if isinstance(quote, dict):
             quote = quote.get("price", quote.get("ltp", quote.get("value", 0)))
@@ -2083,6 +2089,7 @@ def _wallet_settings_with_main_balance() -> dict[str, Any]:
         by_strike = {float(item["strike"]): item for item in expiry_rows if _wallet_number(item.get("strike"))}
         lot_size = next((int(item.get("lot_size") or 0) for item in config.get("indices", [])
                          if str(item.get("name", "")).upper() == name), 0)
+        strategy_offsets = {"alpha": (0, 0), "beta": (-strike_step, -strike_step), "gamma": (0, -strike_step)}
         requirements = {}
         for strategy, offsets in strategy_offsets.items():
             ce = min(strikes, key=lambda strike: (abs(strike - (center + offsets[0])), strike))
@@ -2092,7 +2099,11 @@ def _wallet_settings_with_main_balance() -> dict[str, Any]:
             if call is not None and put is not None and call > 0 and put > 0 and lot_size > 0:
                 requirements[strategy] = (call + put) * lot_size
         market["strategy_requirements"] = requirements
-        market["required_cap"] = max(requirements.values()) if len(requirements) == 3 else None
+        # The dashboard can recommend a nearby pair whose quoted premium is
+        # slightly above the selected ATM offset pair. Keep modest headroom for
+        # that difference and for live quote movement; order creation still
+        # checks the shared available balance before opening a paper position.
+        market["required_cap"] = max(requirements.values()) * 1.10 if len(requirements) == 3 else None
     return result
 
 

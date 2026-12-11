@@ -52,6 +52,7 @@ private struct WalletMarketControls {
     let autoEntry: NSButton
     let cap: NSTextField
     let strategy: NSSegmentedControl
+    let requirements: NSTextField
     let autoDiscount: NSTextField
     let autoDiscountMode: NSPopUpButton
     let takeProfit: NSTextField
@@ -450,8 +451,8 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             ("SILVERM", "Silver Mini"), ("CRUDEOILM", "Crude Oil Mini")
         ]
         for (marketIndex, market) in walletNames.enumerated() {
-            let bottom = CGFloat(665 - marketIndex * 120)
-            let card = NSBox(frame: NSRect(x: 12, y: bottom, width: 580, height: 112))
+            let bottom = CGFloat(650 - marketIndex * 132)
+            let card = NSBox(frame: NSRect(x: 12, y: bottom, width: 580, height: 124))
             card.boxType = .custom
             card.borderType = .lineBorder
             card.borderColor = NSColor.systemTeal.withAlphaComponent(0.24)
@@ -460,47 +461,50 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             walletDocument.addSubview(card)
 
             let enabled = NSButton(checkboxWithTitle: "\(market.1) wallet", target: self, action: #selector(walletSettingsChanged(_:)))
-            enabled.frame = NSRect(x: 22, y: bottom + 82, width: 195, height: 22)
+            enabled.frame = NSRect(x: 22, y: bottom + 94, width: 195, height: 22)
             enabled.contentTintColor = .white
             walletDocument.addSubview(enabled)
             let autoEntry = NSButton(checkboxWithTitle: "Auto entry", target: self, action: #selector(walletSettingsChanged(_:)))
-            autoEntry.frame = NSRect(x: 218, y: bottom + 82, width: 145, height: 22)
+            autoEntry.frame = NSRect(x: 218, y: bottom + 94, width: 145, height: 22)
             autoEntry.contentTintColor = .systemTeal
             walletDocument.addSubview(autoEntry)
-            addLabel("Max required ₹", x: 375, y: bottom + 84, width: 100, size: 10)
+            addLabel("Max required ₹", x: 375, y: bottom + 96, width: 100, size: 10)
             let cap = NSTextField(string: "0")
-            cap.frame = NSRect(x: 475, y: bottom + 81, width: 100, height: 24)
+            cap.frame = NSRect(x: 475, y: bottom + 93, width: 100, height: 24)
             cap.isEditable = false
             cap.isSelectable = true
             walletDocument.addSubview(cap)
 
             let strategy = NSSegmentedControl(labels: ["Alpha · 0 / 0", "Beta · −50 / −50", "Gamma · 0 / −50"], trackingMode: .selectOne, target: self, action: #selector(walletSettingsChanged(_:)))
-            strategy.frame = NSRect(x: 22, y: bottom + 52, width: 553, height: 25)
+            strategy.frame = NSRect(x: 22, y: bottom + 64, width: 553, height: 25)
             strategy.selectedSegment = 0
             walletDocument.addSubview(strategy)
 
-            addLabel("Entry discount", x: 22, y: bottom + 29, width: 130, size: 9, weight: .medium)
+            let requirements = addLabel("Live requirements: waiting for option chain", x: 22, y: bottom + 42, width: 553, size: 8)
+            requirements.textColor = .secondaryLabelColor
+
+            addLabel("Entry discount", x: 22, y: bottom + 24, width: 130, size: 9, weight: .medium)
             let autoDiscount = NSTextField(string: "80")
-            autoDiscount.frame = NSRect(x: 22, y: bottom + 4, width: 68, height: 23)
+            autoDiscount.frame = NSRect(x: 22, y: bottom + 1, width: 68, height: 23)
             autoDiscount.delegate = self
             walletDocument.addSubview(autoDiscount)
-            let autoDiscountMode = walletModePicker(x: 94, y: bottom + 3)
+            let autoDiscountMode = walletModePicker(x: 94, y: bottom)
             walletDocument.addSubview(autoDiscountMode)
 
-            addLabel("Take profit", x: 210, y: bottom + 29, width: 130, size: 9, weight: .medium)
+            addLabel("Take profit", x: 210, y: bottom + 24, width: 130, size: 9, weight: .medium)
             let takeProfit = NSTextField(string: "0.3")
-            takeProfit.frame = NSRect(x: 210, y: bottom + 4, width: 68, height: 23)
+            takeProfit.frame = NSRect(x: 210, y: bottom + 1, width: 68, height: 23)
             takeProfit.delegate = self
             walletDocument.addSubview(takeProfit)
-            let takeProfitMode = walletModePicker(x: 282, y: bottom + 3)
+            let takeProfitMode = walletModePicker(x: 282, y: bottom)
             walletDocument.addSubview(takeProfitMode)
 
-            addLabel("Stop loss", x: 400, y: bottom + 29, width: 100, size: 9, weight: .medium)
+            addLabel("Stop loss", x: 400, y: bottom + 24, width: 100, size: 9, weight: .medium)
             let stopLoss = NSTextField(string: "0.6")
-            stopLoss.frame = NSRect(x: 400, y: bottom + 4, width: 68, height: 23)
+            stopLoss.frame = NSRect(x: 400, y: bottom + 1, width: 68, height: 23)
             stopLoss.delegate = self
             walletDocument.addSubview(stopLoss)
-            let stopLossMode = walletModePicker(x: 472, y: bottom + 3)
+            let stopLossMode = walletModePicker(x: 472, y: bottom)
             walletDocument.addSubview(stopLossMode)
 
             for picker in [autoDiscountMode, takeProfitMode, stopLossMode] {
@@ -508,7 +512,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 picker.action = #selector(walletSettingsChanged(_:))
             }
             walletMarketControls[market.0] = WalletMarketControls(
-                enabled: enabled, autoEntry: autoEntry, cap: cap, strategy: strategy,
+                enabled: enabled, autoEntry: autoEntry, cap: cap, strategy: strategy, requirements: requirements,
                 autoDiscount: autoDiscount, autoDiscountMode: autoDiscountMode,
                 takeProfit: takeProfit, takeProfitMode: takeProfitMode,
                 stopLoss: stopLoss, stopLossMode: stopLossMode
@@ -1162,8 +1166,20 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 if let wallet = result["wallet_settings"] as? [String: Any],
                    let markets = wallet["markets"] as? [String: [String: Any]] {
                     for (name, controls) in self.walletMarketControls {
-                        if let required = markets[name]?["required_cap"] as? Double, required > 0 {
+                        let market = markets[name] ?? [:]
+                        if let required = market["required_cap"] as? Double, required > 0 {
                             controls.cap.stringValue = String(format: "%.2f", required)
+                        }
+                        let step = market["strike_step"] as? Double ?? 50
+                        let stepLabel = step.rounded() == step ? String(Int(step)) : String(format: "%.2f", step)
+                        controls.strategy.setLabel("Alpha · 0 / 0", forSegment: 0)
+                        controls.strategy.setLabel("Beta · −\(stepLabel) / −\(stepLabel)", forSegment: 1)
+                        controls.strategy.setLabel("Gamma · 0 / −\(stepLabel)", forSegment: 2)
+                        let values = market["strategy_requirements"] as? [String: Double] ?? [:]
+                        if let alpha = values["alpha"], let beta = values["beta"], let gamma = values["gamma"] {
+                            controls.requirements.stringValue = "Alpha ₹\(Int(alpha.rounded())) · Beta ₹\(Int(beta.rounded())) · Gamma ₹\(Int(gamma.rounded())) (1 lot each)"
+                        } else {
+                            controls.requirements.stringValue = "Enable this market and live scanning to calculate Alpha / Beta / Gamma requirements"
                         }
                     }
                 }
