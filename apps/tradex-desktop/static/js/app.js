@@ -1109,13 +1109,16 @@ function getPairLotSelection(index, expiry, callStrike, putStrike, recommendedCa
   const key = pairLotStorageKey(index, expiry, callStrike, putStrike);
   try {
     const saved = JSON.parse(localStorage.getItem(key) || 'null');
-    return {
-      key,
-      call: Number.isInteger(saved?.call) && saved.call > 0 ? saved.call : recommendedCallLots,
-      put: Number.isInteger(saved?.put) && saved.put > 0 ? saved.put : recommendedPutLots
-    };
+    // Legacy saved values could keep a stale 1:1 quantity after the budget
+    // increased. Recalculate those from the current affordable maximum.
+    const savedLots = saved?.userAdjusted === true
+      ? Math.min(Number(saved.call) || 0, Number(saved.put) || 0)
+      : 0;
+    const lots = Math.max(1, Math.min(Number(recommendedCallLots) || 1, savedLots || Number(recommendedCallLots) || 1));
+    return { key, call: lots, put: lots };
   } catch (_) {
-    return { key, call: recommendedCallLots, put: recommendedPutLots };
+    const lots = Math.max(1, Math.min(Number(recommendedCallLots) || 1, Number(recommendedPutLots) || 1));
+    return { key, call: lots, put: lots };
   }
 }
 
@@ -1127,7 +1130,8 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
       call: Number(recommendedCallLots) || 1,
       put: Number(recommendedPutLots) || 1
     };
-    const nextLots = Math.max(1, Math.min(999, Math.floor(Number(current[side]) || 1) + Number(delta)));
+    const currentLots = Math.min(Number(current.call) || 1, Number(current.put) || 1);
+    const nextLots = Math.max(1, Math.floor(currentLots + Number(delta)));
     const alertKey = decodeURIComponent(encodedAlertKey || '');
     const [indexName, expiry, callStrike, putStrike] = alertKey.split('|');
     const rows = latestState?.rows || [];
@@ -1135,13 +1139,14 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
     const putPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(putStrike))?.put) || 0;
     const lot = Number(lotSize) || 1;
     const budget = getPairRecommendationBudget(paperAvailableBalance());
-    const nextCost = ((side === 'call' ? nextLots : current.call) * callPrice
-      + (side === 'put' ? nextLots : current.put) * putPrice) * lot;
+    const nextCost = (nextLots * callPrice + nextLots * putPrice) * lot;
     if (Number(delta) > 0 && callPrice > 0 && putPrice > 0 && nextCost > budget + 0.005) {
       showToast(`That adjustment needs ₹${formatMoney(nextCost)}; the pair budget is ₹${formatMoney(budget)} based on available funds.`, 'error');
       return;
     }
-    current[side] = nextLots;
+    current.call = nextLots;
+    current.put = nextLots;
+    current.userAdjusted = true;
     localStorage.setItem(key, JSON.stringify(current));
     const alertSettings = getPairAlertConfigs()[alertKey];
     if (alertSettings) {
@@ -1478,7 +1483,7 @@ function makeGrowUrl(indexConfig, expiry, strike, side, rows) {
 function findAffordableLots(cp, pp, lot, budget) {
   if (cp <= 0 || pp <= 0 || lot <= 0 || budget <= 0) return null;
   const costPerEqualLot = (cp + pp) * lot;
-  const lots = Math.min(80, Math.floor((budget + 0.005) / costPerEqualLot));
+  const lots = Math.floor((budget + 0.005) / costPerEqualLot);
   if (lots < 1) return null;
   const callInvest = lots * cp * lot;
   const putInvest = lots * pp * lot;
@@ -1903,7 +1908,7 @@ function renderPairs() {
         <td onmouseenter="event.stopPropagation(); highlightChainStrikes(${ce}, ${pe})">
           <div style="font-weight: 800; font-size: 16px; color: ${withinBudget ? 'var(--primary)' : 'var(--danger)'}; margin-bottom: 4px; font-family: 'JetBrains Mono', monospace;">₹${formatMoney(adjustedCost)}</div>
           <div style="font-size: 11px; color: ${withinBudget ? 'var(--text-muted)' : 'var(--danger)'};">${budget > 0 ? Math.round((adjustedCost / budget) * 100) : '—'}% of selected budget${!withinRecommendationBudget ? ' · over budget' : (!withinAvailableFunds ? ' · insufficient balance' : '')}</div>
-          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">${callLots + putLots} lots total · <span style="color: var(--success); font-weight: 700;">Ratio 1:${(putLots / callLots).toFixed(2)}</span></div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">Max affordable equal lots · <span style="color: var(--success); font-weight: 700;">${best.cl}:${best.pl}</span> · Selected ${callLots}:${putLots}</div>
         </td>
 
         <!-- 5. Single Enter button + Zerodha Copy Buttons below -->
