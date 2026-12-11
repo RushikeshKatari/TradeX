@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/static/images/tradex-pro-favicon-16.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/images/tradex-pro-favicon-32.png">
   <link rel="icon" type="image/png" sizes="48x48" href="/static/images/tradex-pro-favicon-48.png">
-  <link rel="stylesheet" href="/static/css/main.css?v=2.56">
+  <link rel="stylesheet" href="/static/css/main.css?v=2.58">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -103,6 +103,13 @@
       </button>
     </div>
   </nav>
+
+  <section id="walletCooldownStatus" class="wallet-cooldown-status" aria-label="Auto-entry cooldown status">
+    <strong class="wallet-cooldown-heading">Auto-entry cooldown</strong>
+    <div id="walletCooldownMarkets" class="wallet-cooldown-markets">
+      <span class="wallet-cooldown-empty">Waiting for wallet settings…</span>
+    </div>
+  </section>
 
   <!-- Main Container -->
   <main class="app-main">
@@ -860,7 +867,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.62"></script>
+  <script src="/static/js/app.js?v=2.64"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

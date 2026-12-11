@@ -72,14 +72,115 @@ function walletTradeCooldownUntil(index) {
   return Number(getWalletTradeCooldowns()[String(index || '').toUpperCase()]) || 0;
 }
 
-function startWalletTradeCooldown(index) {
+function formatWalletCooldownRemaining(seconds) {
+  const remaining = Math.max(0, Math.ceil(Number(seconds) || 0));
+  const hours = Math.floor(remaining / 3600);
+  const minutes = Math.floor((remaining % 3600) / 60);
+  const secs = remaining % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function renderWalletCooldownStatus() {
+  let container = document.getElementById('walletCooldownMarkets');
+  if (!container) {
+    const nav = document.querySelector('nav.app-nav');
+    if (!nav) return;
+    const section = document.createElement('section');
+    section.id = 'walletCooldownStatus';
+    section.className = 'wallet-cooldown-status';
+    section.setAttribute('aria-label', 'Auto-entry cooldown status');
+    section.innerHTML = '<strong class="wallet-cooldown-heading">Auto-entry cooldown</strong><div id="walletCooldownMarkets" class="wallet-cooldown-markets"><span class="wallet-cooldown-empty">Waiting for wallet settings…</span></div>';
+    nav.after(section);
+    container = section.querySelector('#walletCooldownMarkets');
+    if (!document.getElementById('walletCooldownDynamicStyles')) {
+      const style = document.createElement('style');
+      style.id = 'walletCooldownDynamicStyles';
+      style.textContent = `.wallet-cooldown-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 22px;border-bottom:1px solid var(--border-subtle);background:rgba(11,18,32,.88)}.wallet-cooldown-heading{color:var(--text-dim);font-size:10px;font-weight:800;letter-spacing:.07em;text-transform:uppercase}.wallet-cooldown-markets{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.wallet-cooldown-market{display:inline-flex;align-items:center;gap:7px;padding:4px 9px;border:1px solid var(--border-subtle);border-radius:999px;background:var(--bg-surface);font-size:10px}.wallet-cooldown-market strong{color:var(--text-main)}.wallet-cooldown-market.is-cooling{border-color:rgba(251,191,36,.55);color:#fde68a;background:rgba(120,53,15,.24);font-variant-numeric:tabular-nums}.wallet-cooldown-market.is-ready span{color:#6ee7b7}.wallet-cooldown-empty{color:var(--text-muted);font-size:10px}@media(max-width:768px){.wallet-cooldown-status{padding:8px 14px}}`;
+      document.head.appendChild(style);
+    }
+  }
+  if (!container) return;
+  const now = Date.now();
+  const cooldowns = getWalletTradeCooldowns();
+  let expiredCooldowns = false;
+  for (const [index, until] of Object.entries(cooldowns)) {
+    if (Number(until) > 0 && Number(until) <= now) {
+      delete cooldowns[index];
+      expiredCooldowns = true;
+      logActivity(`${String(index).toUpperCase()} auto-entry cooldown ended; automatic entry is eligible again.`);
+    }
+  }
+  if (expiredCooldowns) {
+    try { localStorage.setItem('tradex.walletTradeCooldowns', JSON.stringify(cooldowns)); } catch (_) {}
+  }
+  const markets = walletSettings?.markets || latestState?.wallet_settings?.markets || {};
+  const autoMarkets = Object.entries(markets).filter(([, wallet]) =>
+    wallet?.enabled === true && wallet?.auto_entry_enabled === true);
+  if (!autoMarkets.length) {
+    container.innerHTML = '<span class="wallet-cooldown-empty">No auto-entry markets enabled</span>';
+    return;
+  }
+  container.innerHTML = autoMarkets.map(([index, wallet]) => {
+    const key = String(index).toUpperCase();
+    const market = (cfg.indices || []).find(item => String(item.name).toUpperCase() === key);
+    const label = market?.display_name || market?.name || key;
+    const remaining = Math.max(0, Math.ceil((walletTradeCooldownUntil(key) - now) / 1000));
+    return `<span class="wallet-cooldown-market ${remaining ? 'is-cooling' : 'is-ready'}"><strong>${esc(label)}</strong><span>${remaining ? `Cooling · ${formatWalletCooldownRemaining(remaining)}` : 'Ready'}</span></span>`;
+  }).join('');
+}
+
+function startWalletTradeCooldown(index, durationSeconds = getAutoTradeCooldownSeconds()) {
   const key = String(index || '').toUpperCase();
   if (!key) return 0;
-  const until = Date.now() + getAutoTradeCooldownSeconds() * 1000;
+  const configuredDuration = Number(durationSeconds);
+  const seconds = TRADE_SETTING_WINDOWS.includes(configuredDuration) ? configuredDuration : getAutoTradeCooldownSeconds();
+  const until = Date.now() + seconds * 1000;
   const cooldowns = getWalletTradeCooldowns();
   cooldowns[key] = until;
   try { localStorage.setItem('tradex.walletTradeCooldowns', JSON.stringify(cooldowns)); } catch (_) {}
+  renderWalletCooldownStatus();
   return until;
+}
+
+function restoreWalletCooldownsFromClosedTrades(trades = closedPnlTrades) {
+  // This runs after the first state poll so the current native-app setting is
+  // available. Calling during initial history loading would fall back to the
+  // 15-minute default and incorrectly extend a configured 5-minute cooldown.
+  if (!latestState?.trading_settings) return;
+  const cooldowns = getWalletTradeCooldowns();
+  const now = Date.now();
+  const latestAutomatedCloseByMarket = new Map();
+  for (const trade of Array.isArray(trades) ? trades : []) {
+    const position = trade?.position || {};
+    if (position.auto_entry !== true) continue;
+    const index = String(position.index || '').toUpperCase();
+    const closedAt = Date.parse(trade.closed_at || '');
+    if (!index || !Number.isFinite(closedAt)) continue;
+    const previous = latestAutomatedCloseByMarket.get(index);
+    if (!previous || closedAt > previous.closedAt) latestAutomatedCloseByMarket.set(index, { trade, position, closedAt });
+  }
+  let restored = false;
+  for (const [index, latest] of latestAutomatedCloseByMarket) {
+    const storedDuration = Number(latest.position.auto_trade_cooldown_seconds);
+    const duration = TRADE_SETTING_WINDOWS.includes(storedDuration) ? storedDuration : getAutoTradeCooldownSeconds();
+    const expectedUntil = latest.closedAt + duration * 1000;
+    const currentUntil = Number(cooldowns[index]) || 0;
+    if (expectedUntil > now) {
+      if (currentUntil === expectedUntil) continue;
+      cooldowns[index] = expectedUntil;
+    } else {
+      if (currentUntil <= now) continue;
+      delete cooldowns[index];
+    }
+    restored = true;
+    logActivity(`${index} auto-entry cooldown synchronized to ${tradeWindowLabel(duration)} from its latest completed automated trade.`);
+  }
+  if (restored) {
+    try { localStorage.setItem('tradex.walletTradeCooldowns', JSON.stringify(cooldowns)); } catch (_) {}
+    renderWalletCooldownStatus();
+  }
 }
 
 function tradeWindowLabel(seconds) {
@@ -134,6 +235,14 @@ async function api(path, body) {
   return j;
 }
 
+function logActivity(message, level = 'info') {
+  let logs = [];
+  try { logs = JSON.parse(localStorage.getItem('tradex.activityLogs') || '[]'); } catch (_) {}
+  logs.unshift({ time: new Date().toISOString(), message: String(message), level });
+  try { localStorage.setItem('tradex.activityLogs', JSON.stringify(logs.slice(0, 100))); } catch (_) {}
+  if (document.querySelector('.nav-tab.active')?.dataset.tab === 'logs') renderLogs();
+}
+
 function esc(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -163,6 +272,7 @@ function snapshotUnderlyingSpot(index) {
 async function init() {
   updateClock();
   setInterval(updateClock, 1000);
+  setInterval(renderWalletCooldownStatus, 1000);
   _applyBrokerModeUI();
 
   // Render browser-saved positions before waiting for the server. This keeps
@@ -960,31 +1070,37 @@ function hasOpenPairPosition(context) {
 }
 
 function rearmPairAutoEntryAfterExit(position) {
+  if (position?.auto_entry !== true) return false;
   const index = String(position?.index || '').toUpperCase();
   const expiry = String(position?.expiry || '');
   const legs = Array.isArray(position?.legs) ? position.legs : [];
-  const ce = Number(legs.find(leg => String(leg.type || leg.key || '').toUpperCase() === 'CE')?.strike ?? position?.callStrike);
-  const pe = Number(legs.find(leg => String(leg.type || leg.key || '').toUpperCase() === 'PE')?.strike ?? position?.putStrike);
-  if (!index || !(ce > 0 && pe > 0)) return false;
-  const settings = getPairAlertConfigs()[`${index}|${expiry}|${ce}|${pe}`];
-  if (settings?.walletManaged !== true || settings.autoEntryEnabled !== true || !settings.autoEnter) return false;
-  const cooldownUntil = startWalletTradeCooldown(index);
-
-  // Keep this pair's auto-entry opt-in and thresholds. Reset only the state
-  // consumed by its completed trade so the next qualifying discount cycle can
-  // start a fresh confirmation timer and enter again.
-  settings.autoEntryFired = false;
-  settings.autoEntryFiredAt = 0;
-  settings.autoEntryThresholdSince = 0;
-  settings.autoEntryCountdownUntil = 0;
-  settings.autoEntryBlocked = false;
-  settings.autoEntryBlockReason = '';
-  settings.autoEntryBlockNotified = false;
-  settings.autoEntryRequired = 0;
-  settings.autoEntryAvailable = 0;
-  settings.autoEntryBudget = 0;
+  if (!index) return false;
+  const cooldownDuration = Number(position?.auto_trade_cooldown_seconds);
+  const cooldownSeconds = TRADE_SETTING_WINDOWS.includes(cooldownDuration) ? cooldownDuration : getAutoTradeCooldownSeconds();
+  const cooldownUntil = startWalletTradeCooldown(index, cooldownSeconds);
+  // Cooldown belongs to the market, while wallet auto-entry follows ATM and
+  // may have moved to a different pair by the time this trade exits. Update
+  // every in-memory wallet pair so no stale pair state can bypass the gate.
+  const configs = getPairAlertConfigs();
+  for (const pairSettings of Object.values(configs)) {
+    if (pairSettings?.walletManaged !== true
+        || String(pairSettings.index || '').toUpperCase() !== index) continue;
+    pairSettings.walletCooldownUntil = cooldownUntil;
+    pairSettings.autoEntryFired = false;
+    pairSettings.autoEntryFiredAt = 0;
+    pairSettings.autoEntryThresholdSince = 0;
+    pairSettings.autoEntryCountdownUntil = 0;
+    pairSettings.autoEntryBlocked = false;
+    pairSettings.autoEntryBlockReason = '';
+    pairSettings.autoEntryBlockNotified = false;
+    pairSettings.autoEntryRequired = 0;
+    pairSettings.autoEntryAvailable = 0;
+    pairSettings.autoEntryBudget = 0;
+  }
   savePairAlertConfigs();
   const remainingSeconds = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+  const untilLabel = new Date(cooldownUntil).toLocaleTimeString();
+  logActivity(`${index} auto-entry cooldown started for ${tradeWindowLabel(remainingSeconds)}; ends at ${untilLabel}.`);
   showToast(`${index} auto-entry cooldown started for ${tradeWindowLabel(remainingSeconds)} after the completed trade.`, 'info');
   return true;
 }
@@ -993,7 +1109,11 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
   const autoEnterEnabled = settings.walletManaged === true && settings.autoEntryEnabled === true && settings.autoEnter === true;
-  const autoEntryCanRun = autoEnterEnabled && Number(settings.walletCooldownUntil) <= Date.now();
+  const currentCooldownUntil = settings.walletManaged === true && context?.index
+    ? walletTradeCooldownUntil(context.index)
+    : Number(settings.walletCooldownUntil) || 0;
+  settings.walletCooldownUntil = currentCooldownUntil;
+  const autoEntryCanRun = autoEnterEnabled && currentCooldownUntil <= Date.now();
 
   // Older builds marked autoEntryFired before checking whether the paper balance
   // could fund the order. Re-arm those stale flags once so the live trigger can retry.
@@ -2639,6 +2759,7 @@ function submitQuickTradeToPnl() {
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   const label = `${selection.index} ${selection.strike} ${selection.side}`;
+  logActivity(`Paper trade entered: ${label}, ${lots} lot${lots === 1 ? '' : 's'}.`);
   closeQuickTradeEntry();
   renderPnl();
   renderPairs();
@@ -2967,7 +3088,12 @@ function renderStrategyPackPanel(p) {
   }
 
   const hit = p.target > 0 && packCurrentVal >= p.target;
-  maybeTriggerSafeExit(p, overallPnl);
+  // Never trigger a limit from entry-price fallbacks: every leg must have a
+  // current quote, otherwise a stale/partial chain can cause a false exit.
+  if (legsData.length && legsData.every(leg => leg.hasLiveQuote
+      && pnlQuoteIsLive(leg.quoteObservedAt))) {
+    maybeTriggerSafeExit(p, overallPnl);
+  }
   const progressPct = p.target > 0 ? Math.min(100, Math.round((packCurrentVal / p.target) * 100)) : 0;
   const sparklineHtml = renderPositionSparkline(p.history.map(x => x.v), packInvested, packCurrentVal, overallPnl >= 0);
 
@@ -3396,6 +3522,8 @@ function renderPnl(force = true) {
     const c = hasCall ? pnlQuote(p, p.callStrike, 'CE') : null;
     const u = hasPut ? pnlQuote(p, p.putStrike, 'PE') : null;
     const ready = (!hasCall || !!c) && (!hasPut || !!u) && (hasCall || hasPut);
+    const quotesFresh = ready && (!hasCall || pnlQuoteIsLive(c?.observedAt))
+      && (!hasPut || pnlQuoteIsLive(u?.observedAt));
     const units = p.units || Number(p.lot_size || latestState?.market_lot_sizes?.[p.index] || (cfg.indices || []).find(x => String(x.name).toUpperCase() === String(p.index).toUpperCase())?.lot_size) || (String(p.index).toUpperCase() === 'SENSEX' ? 20 : 65);
 
     const callInvest = hasCall ? (p.callEntry * p.callLots * units) : 0;
@@ -3418,7 +3546,7 @@ function renderPnl(force = true) {
     if (pnlExtremes.changed) changed = true;
     const pnlExtremesHtml = positionExtremesHtml(pnlExtremes.maxProfit, pnlExtremes.maxDrawdown);
     if (ready) totalUnrealizedPnl += netPnl;
-    if (ready) maybeTriggerSafeExit(p, netPnl);
+    if (quotesFresh) maybeTriggerSafeExit(p, netPnl);
 
     const hit = ready && p.target > 0 && currentVal >= p.target;
     if (hit) targetsHitCount++;
@@ -3945,9 +4073,12 @@ async function exitPnlPosition(id, options = {}) {
   const exitSpot = pnlLiveSpot(position, false);
   const positionSnapshot = JSON.parse(JSON.stringify(position));
   if (exitSpot > 0) positionSnapshot.exit_spot = exitSpot;
+  if (positionSnapshot.auto_entry === true) {
+    positionSnapshot.auto_trade_cooldown_seconds = getAutoTradeCooldownSeconds();
+  }
   safeExitBusyPositions.add(positionKey);
   try {
-    const result = await api('/api/trades/closed', {
+    const closeRequest = () => api('/api/trades/closed', {
       position_id: String(position.id),
       opened_at: position.opened_at,
       position: positionSnapshot,
@@ -3956,9 +4087,24 @@ async function exitPnlPosition(id, options = {}) {
       realized_pnl: realizedPnl,
       exit_reason: options.reason || 'Manual exit'
     });
+    // The in-memory Set only serializes this tab. Web Locks serialize close
+    // requests across every TradeX tab in this browser profile.
+    const result = navigator.locks?.request
+      ? await navigator.locks.request(`tradex-close-${positionKey}`, closeRequest)
+      : await closeRequest();
+    // Another dashboard tab may have closed this position first. The API
+    // returns that canonical close on duplicate requests so both tabs can
+    // converge without repeated "already closed" errors.
+    closedPnlTrades = closedPnlTrades.filter(trade => String(trade.position_id || trade.position?.id) !== positionKey);
     closedPnlTrades.unshift(result.trade);
     pnlPositions = pnlPositions.filter(item => String(item.id) !== String(id));
-    rearmPairAutoEntryAfterExit(position);
+    const savedPosition = result.trade?.position || positionSnapshot;
+    const savedPnl = Number(result.trade?.realized_pnl);
+    const canonicalPnl = Number.isFinite(savedPnl) ? savedPnl : realizedPnl;
+    if (!result.already_closed) {
+      logActivity(`Paper trade exited: ${position.index} ${position.strategy || 'options position'}, ${exitLegs.map(leg => `${leg.strike} ${leg.side}`).join(' + ')}, ${options.reason || 'Manual exit'}, realized P&L ${canonicalPnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(canonicalPnl))}.`);
+    }
+    rearmPairAutoEntryAfterExit(savedPosition);
     localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
     renderPnl();
     renderClosedTrades();
@@ -3969,7 +4115,7 @@ async function exitPnlPosition(id, options = {}) {
     updateTerminalBalanceDisplay();
     renderPairs();
     showPageTab('terminal');
-    showToast('Paper trade exited and saved to local trade history.', 'success');
+    if (!result.already_closed) showToast('Paper trade exited and saved to local trade history.', 'success');
   } catch (err) {
     // A different tab or an earlier request may already have persisted this
     // position's exit. The backend enforces one closed record per position id;
@@ -3982,9 +4128,8 @@ async function exitPnlPosition(id, options = {}) {
       await loadClosedTrades();
       updateTerminalBalanceDisplay();
       renderPairs();
-    } else {
-      showToast(`Could not save exit: ${err.message}`, 'error');
-    }
+      renderClosedTrades();
+    } else showToast(`Could not save exit: ${err.message}`, 'error');
   } finally {
     safeExitBusyPositions.delete(positionKey);
   }
@@ -4033,7 +4178,7 @@ function saveSafeExitSettings() {
 
 function maybeTriggerSafeExit(position, pnl) {
   const rules = position.safe_exit;
-  if (!rules || latestState?.enabled !== true || safeExitBusyPositions.has(String(position.id))) return;
+  if (!rules || safeExitBusyPositions.has(String(position.id))) return;
   const openedAt = Date.parse(position.opened_at || position.created_at || '');
   if (Number.isFinite(openedAt) && Date.now() - openedAt < getMinimumTradeHoldSeconds() * 1000) return;
   const target = Number(rules.target_max) || 0;
@@ -4041,6 +4186,7 @@ function maybeTriggerSafeExit(position, pnl) {
   const reason = target > 0 && pnl >= target ? `Safe exit target reached (₹${formatMoney(target)})`
     : stop > 0 && pnl <= -stop ? `Safe exit stop loss reached (₹${formatMoney(stop)})` : '';
   if (!reason) return;
+  logActivity(`${position.index || 'Position'} safe exit triggered: ${reason}; live P&L ₹${formatMoney(pnl)}.`);
   showToast(`${position.index || 'Position'}: ${reason}. Exiting paper trade.`, target > 0 && pnl >= target ? 'success' : 'error');
   exitPnlPosition(position.id, { automatic: true, reason });
 }
@@ -4126,6 +4272,7 @@ function savePnlPosition() {
 
   pnlPositions.push(item);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
+  logActivity(`Paper trade entered: ${item.index} ${item.callStrike} CE + ${item.putStrike} PE, ${item.callLots}:${item.putLots} lots.`);
   closePnlModal();
   renderPnl();
   renderPairs();
@@ -4147,6 +4294,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
     index,
     expiry,
     strategy: 'Affordable Symmetric Pair',
+    auto_entry: walletAutoEntry === true,
     lot_size: Number(lotSize),
     spot: entrySpot,
     entry_spot: entrySpot,
@@ -4169,6 +4317,9 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   if (safeExit && (Number(safeExit.target_max) > 0 || Number(safeExit.stop_loss) > 0)) position.safe_exit = safeExit;
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
+  const entryMode = walletAutoEntry ? 'Automated paper trade entered' : 'Paper trade entered';
+  const walletStrategy = String(walletSettings?.markets?.[index]?.strategy || 'wallet').toUpperCase();
+  logActivity(`${entryMode}: ${index} ${callStrike} CE + ${putStrike} PE, ${callLots}:${putLots} lots${walletAutoEntry ? ` using ${walletStrategy}` : ''}.`);
   renderPnl();
   renderPairs();
   showPageTab('pnl');
@@ -4542,7 +4693,10 @@ function renderLogs() {
   const list = document.getElementById('activityLogList');
   if (!list) return;
 
-  const logs = latestState?.logs || [];
+  let localLogs = [];
+  try { localLogs = JSON.parse(localStorage.getItem('tradex.activityLogs') || '[]'); } catch (_) {}
+  const logs = [...(latestState?.logs || []), ...(Array.isArray(localLogs) ? localLogs : [])]
+    .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime());
   let filtered = logs;
   if (currentLogLevel !== 'all') {
     filtered = logs.filter(l => l.level === currentLogLevel);
@@ -4626,6 +4780,8 @@ async function poll() {
     latestState = s;
     window.latestState = s;
     if (s.wallet_settings && typeof s.wallet_settings === 'object') walletSettings = s.wallet_settings;
+    restoreWalletCooldownsFromClosedTrades(closedPnlTrades);
+    renderWalletCooldownStatus();
     applyMidpointAlertSettings(s.midpoint_alerts);
     if (s.workloads && JSON.stringify(s.workloads) !== JSON.stringify(tradeXWorkloads)) applyWorkloads(s.workloads);
     evaluateMidpointAlertFromState(s);

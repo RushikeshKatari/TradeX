@@ -2219,7 +2219,18 @@ def save_closed_trade():
                  str(position.get("strategy", "")), str(position.get("expiry", "")),
                  realized_pnl, json.dumps(trade, ensure_ascii=False)))
     except sqlite3.IntegrityError:
-        return jsonify(error="This position has already been closed."), 409
+        # Safe exits can be evaluated by more than one open dashboard tab at
+        # once. The first close is authoritative; return it to later callers
+        # so they can reconcile their stale in-memory position without
+        # retrying or emitting duplicate exit errors/notifications.
+        with sqlite3.connect(TRADES_DB_PATH) as db:
+            row = db.execute(
+                "SELECT trade_json FROM closed_trades WHERE position_id = ?",
+                (position_id,),
+            ).fetchone()
+        if row:
+            return jsonify(ok=True, trade=json.loads(row[0]), already_closed=True)
+        return jsonify(error="Could not confirm the saved trade exit."), 500
     with lock:
         telegram_enabled = bool(telegram_settings.get("enabled"))
     if telegram_enabled:

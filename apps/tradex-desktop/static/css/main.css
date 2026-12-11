@@ -193,6 +193,23 @@ header.app-header {
   color: var(--call-green);
 }
 
+.wallet-cooldown-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(11, 18, 32, .88);
+}
+.wallet-cooldown-heading { color: var(--text-dim); font-size: 10px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+.wallet-cooldown-markets { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.wallet-cooldown-market { display: inline-flex; align-items: center; gap: 7px; padding: 4px 9px; border: 1px solid var(--border-subtle); border-radius: 999px; background: var(--bg-surface); font-size: 10px; }
+.wallet-cooldown-market strong { color: var(--text-main); }
+.wallet-cooldown-market.is-cooling { border-color: rgba(251,191,36,.55); color: #fde68a; background: rgba(120,53,15,.24); font-variant-numeric: tabular-nums; }
+.wallet-cooldown-market.is-ready span { color: #6ee7b7; }
+.wallet-cooldown-empty { color: var(--text-muted); font-size: 10px; }
+
 .status-dot {
   width: 8px;
   height: 8px;
@@ -1375,6 +1392,7 @@ table.data-table tbody tr.atm-row {
   .header-metrics {
     display: none;
   }
+  .wallet-cooldown-status { padding: 8px 14px; }
   nav.app-nav {
     padding: 0 14px;
   }
