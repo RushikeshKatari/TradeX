@@ -17,6 +17,7 @@ let workloadPollTimer = null;
 let currentFilterStrike = '';
 let currentLogLevel = 'all';
 let paperAccountBalance = 100000;
+let walletSettings = { main_balance: 100000, markets: {} };
 let pairRequirementHistory = null;
 let pairRequirementHistorySaveTimer = null;
 let recentPairRequirementTracking = null;
@@ -145,7 +146,6 @@ function snapshotUnderlyingSpot(index) {
 async function init() {
   updateClock();
   setInterval(updateClock, 1000);
-  setInterval(updatePairAlertCooldownButtons, 1000);
   _applyBrokerModeUI();
 
   // Render browser-saved positions before waiting for the server. This keeps
@@ -203,45 +203,6 @@ function resetWorkloadPolling() {
   // Poll market snapshots often enough for live quotes while leaving time for
   // the option-chain and PnL views to paint smoothly between updates.
   workloadPollTimer = setInterval(poll, marketDataActive && scrapingOn ? 250 : 5000);
-}
-
-function updatePairAlertCooldownButtons() {
-  document.querySelectorAll('.pair-alert-button[data-cooldown-until]').forEach(button => {
-    const until = Number(button.dataset.cooldownUntil) || 0;
-    const remaining = Math.max(0, until - Date.now());
-    if (remaining > 0) {
-      const seconds = Math.ceil(remaining / 1000);
-      const minutesPart = String(Math.floor(seconds / 60)).padStart(2, '0');
-      const secondsPart = String(seconds % 60).padStart(2, '0');
-      button.textContent = `⏳ ${minutesPart}:${secondsPart}`;
-      button.title = 'Recommended pairs changed. Auto-entry is observing market data; this timer shows the remaining cooldown.';
-      return;
-    }
-
-    if (until > 0) {
-      button.dataset.cooldownUntil = '0';
-      button.classList.remove('is-cooling');
-      const blocked = button.dataset.entryBlocked === 'true';
-      const blockReason = button.dataset.entryBlockReason || 'funds';
-      const autoEntry = button.dataset.autoEntryOn === 'true';
-      button.textContent = blocked
-        ? (blockReason === 'budget' ? '⏳ Waiting budget' : '⏳ Waiting funds')
-        : (autoEntry ? '⚡ Auto-entry ON' : '🔔 Pair alerts');
-      button.title = blocked
-        ? (blockReason === 'budget' ? 'Auto-entry is waiting for the recommendation budget to cover this pair'
-          : 'Auto-entry is waiting for sufficient available paper funds')
-        : (autoEntry ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm');
-    }
-  });
-  document.querySelectorAll('.pair-entry-countdown[data-entry-until]').forEach(timer => {
-    const until = Number(timer.dataset.entryUntil) || 0;
-    const remaining = Math.max(0, until - Date.now());
-    if (remaining <= 0) {
-      timer.textContent = 'Entering trade…';
-      return;
-    }
-    timer.textContent = `Entering trade in ${Math.ceil(remaining / 1000)} sec`;
-  });
 }
 
 function applyWorkloads(value) {
@@ -426,7 +387,7 @@ function savePairMarketBudget(index, amount) {
 }
 
 function syncPairBudgetControls(index = getSelectedPairIndex()) {
-  const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+  const available = getMarketPaperAvailableBalance(index);
   const budgets = readPairMarketBudgets();
   const key = String(index || '').toUpperCase();
   const storedBudget = Object.prototype.hasOwnProperty.call(budgets, key) && Number.isFinite(Number(budgets[key]))
@@ -454,7 +415,7 @@ function syncPairBudgetControls(index = getSelectedPairIndex()) {
 function setBudgetPreset(amt) {
   const budgetInput = document.getElementById('pairBudget');
   if (budgetInput) {
-    const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+    const available = getMarketPaperAvailableBalance(getSelectedPairIndex());
     const selected = Math.min(available, Math.max(0, Number(amt) || 0));
     budgetInput.value = selected;
     budgetInput.dataset.userSet = 'true';
@@ -470,7 +431,7 @@ function setPairBudgetCustom(input) {
   if (!input || input.value === '') return;
   const requested = Number(input.value);
   if (!Number.isFinite(requested)) return;
-  const available = Math.max(0, Number(paperAvailableBalance()) || 0);
+  const available = getMarketPaperAvailableBalance(getSelectedPairIndex());
   const selected = Math.min(available, 100000000, Math.max(0, requested));
   const slider = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
@@ -699,6 +660,15 @@ function getPairAlertConfigs() {
       try { localStorage.removeItem('tradex.globalAutoEntry'); } catch (_) {}
       try { localStorage.setItem('tradex.pairAlerts', JSON.stringify(pairAlertConfigs)); } catch (_) {}
     }
+    if (localStorage.getItem('tradex.dashboardAutoEntryMoved') !== '1') {
+      for (const settings of Object.values(pairAlertConfigs)) {
+        if (settings?.walletManaged !== true) settings.autoEnter = false;
+      }
+      try {
+        localStorage.setItem('tradex.pairAlerts', JSON.stringify(pairAlertConfigs));
+        localStorage.setItem('tradex.dashboardAutoEntryMoved', '1');
+      } catch (_) {}
+    }
   }
   return pairAlertConfigs;
 }
@@ -777,81 +747,22 @@ function isRecommendedPairAutoEntryCoolingDown() {
   return Number(getRecommendedPairCooldownState().until) > Date.now();
 }
 
-function togglePairAutoEnterFields() {
-  const fields = document.getElementById('pairAutoEnterFields');
-  if (fields) fields.hidden = !document.getElementById('pairAutoEnterEnabled')?.checked;
-}
-
 function togglePairDiscountFields() {
   const fields = document.getElementById('pairDiscountFields');
   if (fields) fields.hidden = !document.getElementById('pairDiscountAlarmEnabled')?.checked;
 }
 
-function pairAlertEntryCapital(context = activePairAlertContext) {
-  if (!context) return 0;
-  const callCapital = (Number(context.ce) > 0 ? Number(context.cp) : 0) * (Number(context.callLots) || 1);
-  const putCapital = (Number(context.pe) > 0 ? Number(context.pp) : 0) * (Number(context.putLots) || 1);
-  return (callCapital + putCapital) * (Number(context.lotSize) || 1);
-}
-
-function updatePairRiskEstimates() {
-  const capital = pairAlertEntryCapital();
-  [
-    { input: 'pairAutoTarget', mode: 'pairAutoTargetMode', output: 'pairAutoTargetEstimate', label: 'Approx. profit' },
-    { input: 'pairAutoStop', mode: 'pairAutoStopMode', output: 'pairAutoStopEstimate', label: 'Approx. loss' }
-  ].forEach(({ input, mode, output, label }) => {
-    const value = Number(document.getElementById(input)?.value) || 0;
-    const isPercent = document.getElementById(mode)?.value === 'percent';
-    const estimate = document.getElementById(output);
-    if (estimate) estimate.textContent = isPercent && value > 0 && capital > 0
-      ? `${label}: ₹${formatMoney(capital * value / 100)} (based on ₹${formatMoney(capital)} entry capital)`
-      : '';
-  });
-}
-
-document.addEventListener('input', event => {
-  if (event.target?.id === 'pairAutoTarget' || event.target?.id === 'pairAutoStop') updatePairRiskEstimates();
-});
-document.addEventListener('change', event => {
-  if (event.target?.id === 'pairAutoTargetMode' || event.target?.id === 'pairAutoStopMode') updatePairRiskEstimates();
-});
-
 function openPairAlertSettings(encodedKey, encodedLabel, encodedIndex, encodedExpiry, ce, pe, cp, pp, callLots, putLots, lotSize) {
   activePairAlertKey = decodeURIComponent(encodedKey || '');
   activePairAlertContext = { index: decodeURIComponent(encodedIndex || ''), expiry: decodeURIComponent(encodedExpiry || ''), ce, pe, cp, pp, callLots, putLots, lotSize };
   const settings = getPairAlertConfigs()[activePairAlertKey] || {};
-  const hasSavedAutoEntryDiscount = settings.autoEntryDiscount != null;
-  const hasSavedTarget = settings.targetProfit != null;
-  const hasSavedStop = settings.stopLoss != null;
   const hasSavedAlarmThreshold = settings.discountThreshold != null;
-  document.getElementById('pairAlertContract').textContent = decodeURIComponent(encodedLabel || 'Configure alerts for this pair');
-  document.getElementById('pairAutoEnterEnabled').checked = settings.autoEnter === true;
-  document.getElementById('pairAutoEntryDiscount').value = settings.autoEntryDiscount ?? 80;
-  document.getElementById('pairAutoEntryDiscountMode').value = settings.autoEntryDiscountMode === 'percent' || !hasSavedAutoEntryDiscount ? 'percent' : 'amount';
-  document.getElementById('pairAutoTarget').value = settings.targetProfit ?? 0.3;
-  document.getElementById('pairAutoTargetMode').value = settings.targetProfitMode === 'percent' || !hasSavedTarget ? 'percent' : 'amount';
-  document.getElementById('pairAutoStop').value = settings.stopLoss ?? 0.6;
-  document.getElementById('pairAutoStopMode').value = settings.stopLossMode === 'percent' || !hasSavedStop ? 'percent' : 'amount';
-  const hasOpenPosition = activePairAlertContext && hasOpenPairPosition(activePairAlertContext);
-  const cooldownRemaining = Math.max(0, Number(getRecommendedPairCooldownState().until) - Date.now());
-  document.getElementById('pairAutoEntryStatus').textContent = settings.autoEntryBlocked
-    ? (settings.autoEntryBlockReason === 'budget'
-      ? `Discount reached. Needs ₹${formatMoney(settings.autoEntryRequired)}; available funds ₹${formatMoney(settings.autoEntryAvailable)} are sufficient, but recommendation budget is ₹${formatMoney(settings.autoEntryBudget)}. Auto-entry will retry when budget covers it.`
-      : `Discount reached. Needs ₹${formatMoney(settings.autoEntryRequired)}; available funds are ₹${formatMoney(settings.autoEntryAvailable)}. Auto-entry will retry when funds are sufficient.`)
-    : (settings.autoEnter && settings.autoEntryFired)
-      ? (hasOpenPosition
-        ? 'This pair already has an open position. Auto-entry will not duplicate it; it rearms after the discount falls below your threshold.'
-        : 'Auto-entry already triggered for this discount cycle. It rearms after the discount falls below your threshold.')
-      : (settings.autoEnter && cooldownRemaining > 0
-        ? `Observing recommendation prices and saving requirement history. Auto-entry resumes in about ${Math.ceil(cooldownRemaining / 60000)} minutes.`
-        : '');
+  document.getElementById('pairAlertContract').textContent = decodeURIComponent(encodedLabel || 'Configure a discount alarm for this pair');
   document.getElementById('pairDiscountAlarmEnabled').checked = settings.alarmEnabled === true;
   document.getElementById('pairDiscountThreshold').value = settings.discountThreshold ?? 80;
   document.getElementById('pairDiscountThresholdMode').value = settings.discountThresholdMode === 'percent' || !hasSavedAlarmThreshold ? 'percent' : 'amount';
   document.getElementById('pairAlertError').textContent = '';
-  togglePairAutoEnterFields();
   togglePairDiscountFields();
-  updatePairRiskEstimates();
   document.getElementById('pairAlertModal').classList.add('open');
 }
 
@@ -862,47 +773,25 @@ function closePairAlertSettings() {
 }
 
 async function savePairAlertSettings() {
-  const autoEnter = document.getElementById('pairAutoEnterEnabled').checked;
   const alarmEnabled = document.getElementById('pairDiscountAlarmEnabled').checked;
-  const autoEntryDiscount = Number(document.getElementById('pairAutoEntryDiscount').value) || 0;
-  const autoEntryDiscountMode = document.getElementById('pairAutoEntryDiscountMode').value === 'percent' ? 'percent' : 'amount';
-  const targetProfit = Number(document.getElementById('pairAutoTarget').value) || 0;
-  const targetProfitMode = document.getElementById('pairAutoTargetMode').value === 'percent' ? 'percent' : 'amount';
-  const stopLoss = Number(document.getElementById('pairAutoStop').value) || 0;
-  const stopLossMode = document.getElementById('pairAutoStopMode').value === 'percent' ? 'percent' : 'amount';
   const discountThreshold = Number(document.getElementById('pairDiscountThreshold').value) || 0;
   const discountThresholdMode = document.getElementById('pairDiscountThresholdMode').value === 'percent' ? 'percent' : 'amount';
   const error = document.getElementById('pairAlertError');
   if (!activePairAlertKey) return;
-  if (autoEnter && autoEntryDiscount <= 0) {
-    error.textContent = 'Enter an auto-entry discount greater than ₹0.';
-    return;
-  }
   if (alarmEnabled && discountThreshold <= 0) {
     error.textContent = 'Enter a discount greater than ₹0 to enable the alarm.';
     return;
   }
-  if (targetProfit < 0 || stopLoss < 0) {
-    error.textContent = 'Target profit and stop loss must be zero or greater.';
-    return;
-  }
-
   const configs = getPairAlertConfigs();
   const alertKey = activePairAlertKey;
   const previous = configs[alertKey] || {};
   const context = activePairAlertContext;
   configs[alertKey] = {
     ...previous,
-    autoEnter,
+    autoEnter: previous.walletManaged === true ? previous.autoEnter === true : false,
     callLots: Number(context?.callLots) || Number(previous.callLots) || 1,
     putLots: Number(context?.putLots) || Number(previous.putLots) || 1,
     lotSize: Number(context?.lotSize) || Number(previous.lotSize) || 1,
-    autoEntryDiscount,
-    autoEntryDiscountMode,
-    targetProfit,
-    targetProfitMode,
-    stopLoss,
-    stopLossMode,
     alarmEnabled,
     discountThreshold,
     discountThresholdMode,
@@ -935,9 +824,7 @@ async function savePairAlertSettings() {
     } catch (_) {}
   }
   renderPairs();
-  showToast(autoEnter
-    ? 'Auto-entry is on for this pair only.'
-    : 'Auto-entry is off for this pair.', 'success');
+  showToast(alarmEnabled ? 'Discount alarm saved for this pair.' : 'Pair alerts saved.', 'success');
 }
 
 function evaluateConfiguredPairAlerts(state) {
@@ -950,8 +837,8 @@ function evaluateConfiguredPairAlerts(state) {
   const rows = Array.isArray(state.rows) ? state.rows : [];
   const configs = getPairAlertConfigs();
   for (const [alertKey, settings] of Object.entries(configs)) {
-    const autoEnter = settings?.autoEnter === true;
-    if (!autoEnter && !settings?.alarmEnabled) continue;
+    if (settings?.walletManaged === true) continue;
+    if (!settings?.alarmEnabled) continue;
     const [indexValue, expiry, ceValue, peValue] = alertKey.split('|');
     const index = String(indexValue || '').toUpperCase();
     const ce = Number(ceValue);
@@ -990,6 +877,118 @@ function evaluateConfiguredPairAlerts(state) {
   }
 }
 
+function walletStrategyOffsets(strategy) {
+  return ({ alpha: [0, 0], beta: [-50, -50], gamma: [0, -50] })[String(strategy || '').toLowerCase()] || null;
+}
+
+function nearestWalletStrike(target, strikes) {
+  return strikes.reduce((best, strike) => {
+    const distance = Math.abs(strike - target);
+    const bestDistance = Math.abs(best - target);
+    return distance < bestDistance || (distance === bestDistance && strike < best) ? strike : best;
+  }, strikes[0]);
+}
+
+function evaluateWalletAutoTrades(state) {
+  if (!state?.enabled || state.is_cached === true || tradeXWorkloads.sections.terminal !== true) return;
+  const markets = walletSettings?.markets || {};
+  const rows = Array.isArray(state.rows) ? state.rows : [];
+  const eligible = new Set();
+  const resolvedMarkets = new Set();
+  const configs = getPairAlertConfigs();
+
+  for (const [marketName, wallet] of Object.entries(markets)) {
+    const index = String(marketName || '').toUpperCase();
+    if (!wallet?.enabled || wallet.auto_entry_enabled !== true) continue;
+    const offsets = walletStrategyOffsets(wallet.strategy);
+    if (!offsets || !(Number(wallet.auto_discount) > 0)) continue;
+    const marketRows = rows.filter(row => String(row.index || '').toUpperCase() === index && row.expiry);
+    const expiries = [...new Set(marketRows.map(row => String(row.expiry)))].sort();
+    if (!expiries.length) continue;
+    const expiry = expiries[0];
+    const expiryRows = marketRows.filter(row => String(row.expiry) === expiry);
+    const strikes = [...new Set(expiryRows.map(row => Number(row.strike)).filter(strike => strike > 0))].sort((a, b) => a - b);
+    if (!strikes.length) continue;
+    const quote = state.underlying_prices?.[marketName] ?? state.underlying_prices?.[index];
+    const spot = Number(typeof quote === 'object' ? (quote.price ?? quote.ltp ?? quote.value) : quote) || 0;
+    if (!(spot > 0)) continue;
+    resolvedMarkets.add(index);
+    const center = strikes.reduce((best, strike) => Math.abs(strike - spot) < Math.abs(best - spot) ? strike : best, strikes[0]);
+    const ce = nearestWalletStrike(center + offsets[0], strikes);
+    const pe = nearestWalletStrike(center + offsets[1], strikes);
+    const callRow = expiryRows.find(row => Number(row.strike) === ce);
+    const putRow = expiryRows.find(row => Number(row.strike) === pe);
+    const cp = Number(callRow?.call);
+    const pp = Number(putRow?.put);
+    if (!(cp > 0 && pp > 0)) continue;
+    const config = (cfg.indices || []).find(item => String(item.name).toUpperCase() === index);
+    const lotSize = Number(state.market_lot_sizes?.[marketName] || config?.lot_size) || (index === 'SENSEX' ? 20 : 65);
+    const callLots = 1;
+    const putLots = 1;
+    const alertKey = `${index}|${expiry}|${ce}|${pe}`;
+    eligible.add(alertKey);
+    const settings = configs[alertKey] || {};
+    const signature = JSON.stringify([wallet.strategy, wallet.auto_entry_enabled, wallet.auto_discount, wallet.auto_discount_mode,
+      wallet.take_profit, wallet.take_profit_mode, wallet.stop_loss, wallet.stop_loss_mode]);
+    const settingsChanged = settings.walletManaged !== true || settings.walletConfigSignature !== signature
+      || settings.autoEnter !== true || Number(settings.callLots) !== callLots || Number(settings.putLots) !== putLots
+      || Number(settings.lotSize) !== lotSize;
+    if (settings.walletConfigSignature && settings.walletConfigSignature !== signature) {
+      settings.autoEntryFired = false;
+      settings.autoEntryFiredAt = 0;
+      settings.autoEntryThresholdSince = 0;
+      settings.autoEntryCountdownUntil = 0;
+      settings.autoEntryBlocked = false;
+      settings.autoEntryBlockReason = '';
+      settings.autoEntryBlockNotified = false;
+    }
+    Object.assign(settings, {
+      walletManaged: true,
+      walletConfigSignature: signature,
+      autoEntryEnabled: true,
+      autoEnter: true,
+      alarmEnabled: false,
+      callLots,
+      putLots,
+      lotSize,
+      autoEntryDiscount: Number(wallet.auto_discount),
+      autoEntryDiscountMode: wallet.auto_discount_mode === 'amount' ? 'amount' : 'percent',
+      targetProfit: Number(wallet.take_profit) || 0,
+      targetProfitMode: wallet.take_profit_mode === 'amount' ? 'amount' : 'percent',
+      stopLoss: Number(wallet.stop_loss) || 0,
+      stopLossMode: wallet.stop_loss_mode === 'amount' ? 'amount' : 'percent',
+    });
+    configs[alertKey] = settings;
+    const currentRequired = (cp * callLots + pp * putLots) * lotSize;
+    const historyKey = `${index}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lotSize}`;
+    const requirement = observePairRequirement(historyKey, currentRequired);
+    const maxDiscount = Math.max(0, requirement.max - requirement.least);
+    if (settingsChanged) savePairAlertConfigs();
+    const marketHasOtherOpenPosition = pnlPositions.some(position =>
+      String(position.index || '').toUpperCase() === index && !hasOpenPairPosition({ index, expiry, ce, pe }));
+    if (marketHasOtherOpenPosition) continue;
+    evaluatePairAlerts(alertKey, requirement.max - currentRequired,
+      `${index} ${ce} CE / ${pe} PE · ${String(wallet.strategy).toUpperCase()}`,
+      { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize,
+        maxRequiredBudget: requirement.max, maxDiscount }, true);
+  }
+
+  let staleSettingsChanged = false;
+  for (const [key, settings] of Object.entries(configs)) {
+    if (!settings?.walletManaged) continue;
+    const index = String(key.split('|')[0] || '').toUpperCase();
+    const wallet = markets[index];
+    if ((!wallet?.enabled || wallet.auto_entry_enabled !== true || (resolvedMarkets.has(index) && !eligible.has(key)))
+        && settings.autoEnter) {
+      settings.autoEnter = false;
+      settings.autoEntryThresholdSince = 0;
+      settings.autoEntryCountdownUntil = 0;
+      staleSettingsChanged = true;
+    }
+  }
+  if (staleSettingsChanged) savePairAlertConfigs();
+}
+
 function pairDiscountTriggerAmount(value, mode, maxDiscount) {
   const threshold = Math.max(0, Number(value) || 0);
   return mode === 'percent' ? Math.max(0, Number(maxDiscount) || 0) * threshold / 100 : threshold;
@@ -1018,7 +1017,7 @@ function rearmPairAutoEntryAfterExit(position) {
   const pe = Number(legs.find(leg => String(leg.type || leg.key || '').toUpperCase() === 'PE')?.strike ?? position?.putStrike);
   if (!index || !(ce > 0 && pe > 0)) return false;
   const settings = getPairAlertConfigs()[`${index}|${expiry}|${ce}|${pe}`];
-  if (!settings?.autoEnter) return false;
+  if (settings?.walletManaged !== true || settings.autoEntryEnabled !== true || !settings.autoEnter) return false;
 
   // Keep this pair's auto-entry opt-in and thresholds. Reset only the state
   // consumed by its completed trade so the next qualifying discount cycle can
@@ -1040,10 +1039,9 @@ function rearmPairAutoEntryAfterExit(position) {
 function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const settings = getPairAlertConfigs()[alertKey];
   if (!settings) return;
-  const autoEnterEnabled = settings.autoEnter === true;
-  const autoEntryCanRun = autoEnterEnabled
-    && recommendedPairSignatureReady
-    && !isRecommendedPairAutoEntryCoolingDown();
+  const autoEnterEnabled = settings.walletManaged === true && settings.autoEntryEnabled === true && settings.autoEnter === true;
+  const autoEntryCanRun = autoEnterEnabled && (settings.walletManaged === true
+    || (recommendedPairSignatureReady && !isRecommendedPairAutoEntryCoolingDown()));
 
   // Older builds marked autoEntryFired before checking whether the paper balance
   // could fund the order. Re-arm those stale flags once so the live trigger can retry.
@@ -1889,13 +1887,6 @@ function renderPairs() {
     const pairAlert = getPairAlertConfigs()[alertKey] || {};
     const alertLive = latestState?.enabled === true && latestState?.is_cached !== true;
     evaluatePairAlerts(alertKey, discount, `${name} ${ce} CE / ${pe} PE`, pairContext, alertLive);
-    const autoEntryCountdownUntil = Number(pairAlert.autoEntryCountdownUntil) || 0;
-    const autoEntryCountdownRemaining = Math.max(0, autoEntryCountdownUntil - Date.now());
-    const autoEntryCooldownUntil = Number(getRecommendedPairCooldownState().until) || 0;
-    const autoEntryCooldownRemaining = Math.max(0, autoEntryCooldownUntil - Date.now());
-    const autoEntryCooldownSeconds = Math.ceil(autoEntryCooldownRemaining / 1000);
-    const autoEntryCooldownClock = `${String(Math.floor(autoEntryCooldownSeconds / 60)).padStart(2, '0')}:${String(autoEntryCooldownSeconds % 60).padStart(2, '0')}`;
-
     const rawCu = crow?.groww_ce_url || crow?.chart_urls?.CE || makeGrowUrl(idxConfig, expiry, ce, 'CE', rows);
     const rawPu = prow?.groww_pe_url || prow?.chart_urls?.PE || makeGrowUrl(idxConfig, expiry, pe, 'PE', rows);
     const cu = fixGrowwUrl(rawCu);
@@ -1933,7 +1924,7 @@ function renderPairs() {
     const isSelected = window.activeSelectedPair && Number(window.activeSelectedPair.ce) === ce && Number(window.activeSelectedPair.pe) === pe;
 
     out.push(`
-      <tr class="${isSelected ? 'pair-row-selected' : ''} ${autoEntryCountdownRemaining > 0 ? 'pair-entry-countdown-active' : ''}"
+      <tr class="${isSelected ? 'pair-row-selected' : ''}"
           data-pair-key="${ce}_${pe}"
           onclick="selectPairRow(${ce}, ${pe}, this)"
           onmouseenter="highlightChainStrikes(${ce}, ${pe})"
@@ -2001,11 +1992,9 @@ function renderPairs() {
             style="margin-top:6px; width:100%; max-width:160px; border-color:rgba(56,189,248,.5); color:#7dd3fc;">
             ＋ Add to Position P&amp;L
           </button>
-          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.autoEnter || pairAlert.alarmEnabled ? 'is-active' : ''} ${autoEntryCooldownRemaining > 0 ? 'is-cooling' : ''}"
-            data-cooldown-until="${autoEntryCooldownRemaining > 0 ? autoEntryCooldownUntil : 0}" data-auto-entry-on="${pairAlert.autoEnter === true}" data-entry-blocked="${pairAlert.autoEntryBlocked === true}" data-entry-block-reason="${esc(pairAlert.autoEntryBlockReason || 'funds')}"
+          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.alarmEnabled ? 'is-active' : ''}"
             onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
-            title="${autoEntryCooldownRemaining > 0 ? 'Recommended pairs changed. Auto-entry is observing market data during this countdown.' : (pairAlert.autoEntryBlocked ? (pairAlert.autoEntryBlockReason === 'budget' ? `Auto-entry needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available funds are ₹${formatMoney(pairAlert.autoEntryAvailable)}, but recommendation budget is ₹${formatMoney(pairAlert.autoEntryBudget)}` : `Auto-entry needs ₹${formatMoney(pairAlert.autoEntryRequired)}; available funds are ₹${formatMoney(pairAlert.autoEntryAvailable)}`) : (pairAlert.autoEnter ? 'Auto-entry is on for this pair' : 'Configure auto-entry for this pair or set a discount alarm'))}">${autoEntryCooldownRemaining > 0 ? `⏳ ${autoEntryCooldownClock}` : (pairAlert.autoEntryBlocked ? (pairAlert.autoEntryBlockReason === 'budget' ? '⏳ Waiting budget' : '⏳ Waiting funds') : (pairAlert.autoEnter ? '⚡ Auto-entry ON' : '🔔 Pair alerts'))}</button>
-          ${autoEntryCountdownRemaining > 0 ? `<div class="pair-entry-countdown" data-entry-until="${autoEntryCountdownUntil}" role="status" aria-live="polite">Entering trade in ${Math.ceil(autoEntryCountdownRemaining / 1000)} sec</div>` : ''}
+            title="${pairAlert.alarmEnabled ? 'Discount alarm is on for this pair' : 'Configure a discount alarm for this pair'}">${pairAlert.alarmEnabled ? '🔔 Alarm ON' : '🔔 Pair alerts'}</button>
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
@@ -2643,7 +2632,7 @@ function updateQuickTradeEstimate() {
   const price = Number(document.getElementById('quickTradeEntryPrice').value) || 0;
   const lots = Math.max(0, Math.floor(Number(document.getElementById('quickTradeLots').value) || 0));
   const required = price * lots * quickTradeSelection.lotSize;
-  const available = paperAvailableBalance();
+  const available = getMarketPaperAvailableBalance(quickTradeSelection.index);
   document.getElementById('quickTradeRequired').textContent = `₹${formatMoney(required)}`;
   document.getElementById('quickTradeAvailable').textContent = `${available < 0 ? '−' : ''}₹${formatMoney(Math.abs(available))}`;
   document.getElementById('quickTradeLots').max = String(Math.max(1, Math.floor(Math.max(0, available) / Math.max(0.01, price * quickTradeSelection.lotSize))));
@@ -2658,7 +2647,7 @@ function submitQuickTradeToPnl() {
   const entryPrice = Number(document.getElementById('quickTradeEntryPrice').value);
   const lots = Math.floor(Number(document.getElementById('quickTradeLots').value));
   const investment = entryPrice * lots * selection.lotSize;
-  if (!(entryPrice > 0) || !(lots > 0) || investment > paperAvailableBalance() + 0.005) return updateQuickTradeEstimate();
+  if (!(entryPrice > 0) || !(lots > 0) || investment > getMarketPaperAvailableBalance(selection.index) + 0.005) return updateQuickTradeEstimate();
   const entrySpot = snapshotUnderlyingSpot(selection.index);
   const position = {
     id: Date.now() + Math.floor(Math.random() * 1000), opened_at: new Date().toISOString(),
@@ -3651,8 +3640,26 @@ function paperAvailableBalance() {
   return paperAccountBalance + realizedPnlTotal() - openCapitalTotal();
 }
 
+function getMarketPaperAvailableBalance(index, mainAvailable = paperAvailableBalance()) {
+  const marketKey = String(index || '').toUpperCase();
+  const market = walletSettings?.markets?.[marketKey];
+  const globalAvailable = Math.max(0, Number(mainAvailable) || 0);
+  if (!market?.enabled) return globalAvailable;
+  const calculatedCap = Number(market.required_cap);
+  const cap = Math.max(0, Number.isFinite(calculatedCap) && calculatedCap > 0
+    ? calculatedCap : Number(market.budget_cap) || 0);
+  const marketRealized = closedPnlTrades.reduce((sum, trade) => {
+    const tradeMarket = String(trade?.position?.index || trade?.symbol || '').toUpperCase();
+    return tradeMarket === marketKey ? sum + (Number(trade.realized_pnl) || 0) : sum;
+  }, 0);
+  const marketOpenCapital = pnlPositions
+    .filter(position => String(position.index || '').toUpperCase() === marketKey)
+    .reduce((sum, position) => sum + pnlPositionInvestment(position), 0);
+  return Math.max(0, Math.min(globalAvailable, cap + marketRealized - marketOpenCapital));
+}
+
 function getPairRecommendationBudget(available = paperAvailableBalance(), index = getSelectedPairIndex()) {
-  const availableFunds = Math.max(0, Number(available) || 0);
+  const availableFunds = getMarketPaperAvailableBalance(index, available);
   const budgets = readPairMarketBudgets();
   const raw = budgets[String(index || '').toUpperCase()];
   const value = Number(raw);
@@ -4119,8 +4126,9 @@ function savePnlPosition() {
   ].map(leg => ({ ...leg, invested: leg.entryPrice * leg.lots * item.lot_size }));
   item.opened_at = new Date().toISOString();
   const requiredCapital = pnlPositionInvestment(item);
-  if (requiredCapital > paperAvailableBalance() + 0.005) {
-    document.getElementById('pnlFormError').textContent = `Not enough available balance. This position needs ₹${formatMoney(requiredCapital)}; available: ₹${formatMoney(Math.max(0, paperAvailableBalance()))}.`;
+  const marketAvailable = getMarketPaperAvailableBalance(item.index);
+  if (requiredCapital > marketAvailable + 0.005) {
+    document.getElementById('pnlFormError').textContent = `Not enough market-wallet balance. This position needs ₹${formatMoney(requiredCapital)}; available: ₹${formatMoney(marketAvailable)}.`;
     return;
   }
 
@@ -4160,7 +4168,7 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
     ]
   };
   const requiredCapital = pnlPositionInvestment(position);
-  const available = Math.max(0, paperAvailableBalance());
+  const available = getMarketPaperAvailableBalance(index);
   const selectedBudget = getPairRecommendationBudget(available, index);
   if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
     showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
@@ -4222,7 +4230,7 @@ function saveEditedPnlPosition() {
   }
   const previousInvestment = pnlPositionInvestment(position);
   const proposedInvestment = edits.reduce((sum, leg) => sum + leg.entry * leg.lots * lotSize, 0);
-  const availableIncludingCurrent = paperAvailableBalance() + previousInvestment;
+  const availableIncludingCurrent = getMarketPaperAvailableBalance(position.index) + previousInvestment;
   if (proposedInvestment > availableIncludingCurrent + 0.005) {
     document.getElementById('pnlEditError').textContent = `Not enough available balance. This change needs ₹${formatMoney(proposedInvestment)}; maximum for this position is ₹${formatMoney(Math.max(0, availableIncludingCurrent))}.`;
     return;
@@ -4625,6 +4633,7 @@ async function poll() {
 
     latestState = s;
     window.latestState = s;
+    if (s.wallet_settings && typeof s.wallet_settings === 'object') walletSettings = s.wallet_settings;
     applyMidpointAlertSettings(s.midpoint_alerts);
     if (s.workloads && JSON.stringify(s.workloads) !== JSON.stringify(tradeXWorkloads)) applyWorkloads(s.workloads);
     evaluateMidpointAlertFromState(s);
@@ -4692,6 +4701,7 @@ async function poll() {
     } else if (visibleTab === 'logs') {
       renderLogs();
     }
+    evaluateWalletAutoTrades(s);
     evaluateConfiguredPairAlerts(s);
     sampleRecentPairRequirementTracking(s);
 

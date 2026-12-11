@@ -149,6 +149,9 @@ DEFAULT_WORKLOADS = {
 WORKLOADS_PATH = DATA_DIR / "workloads.json"
 TRADING_SETTINGS_PATH = DATA_DIR / "trading_settings.json"
 TELEGRAM_SETTINGS_PATH = DATA_DIR / "telegram_settings.json"
+WALLET_SETTINGS_PATH = DATA_DIR / "wallet_settings.json"
+WALLET_MARKET_NAMES = ("NIFTY", "SENSEX", "GOLDM", "SILVERM", "CRUDEOILM")
+WALLET_STRATEGIES = {"alpha", "beta", "gamma"}
 ALLOWED_TRADING_WINDOWS = {300, 600, 900, 1800, 3600, 7200, 14400}
 ALLOWED_AUTO_ENTRY_CONFIRMATION_SECONDS = {1, 2, 3, 5, 10, 15, 30}
 ALLOWED_MINIMUM_HOLD_SECONDS = {0, 5, 10, 15, 30, 60, 120}
@@ -160,6 +163,71 @@ DEFAULT_TRADING_SETTINGS = {
     "live_strikes_each_side": 3,
 }
 ALLOWED_LIVE_STRIKE_WINDOWS = {1, 2, 3, 4, 5, 7, 10}
+
+
+def _wallet_number(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _default_wallet_market() -> dict[str, Any]:
+    return {
+        "enabled": False, "auto_entry_enabled": False, "budget_cap": 0.0, "strategy": "alpha",
+        "auto_discount": 80.0, "auto_discount_mode": "percent",
+        "take_profit": 0.3, "take_profit_mode": "percent",
+        "stop_loss": 0.6, "stop_loss_mode": "percent",
+    }
+
+
+def _normalize_wallet_settings(data: Any) -> dict[str, Any]:
+    incoming = data if isinstance(data, dict) else {}
+    result: dict[str, Any] = {"main_balance": incoming.get("main_balance"), "markets": {}}
+    if result["main_balance"] is not None:
+        try:
+            result["main_balance"] = float(result["main_balance"])
+        except (TypeError, ValueError):
+            result["main_balance"] = None
+    markets = incoming.get("markets") if isinstance(incoming.get("markets"), dict) else {}
+    for name in WALLET_MARKET_NAMES:
+        raw = markets.get(name) if isinstance(markets.get(name), dict) else {}
+        defaults = _default_wallet_market()
+        try:
+            budget_cap = max(0.0, min(1_000_000_000_000_000.0, float(raw.get("budget_cap", defaults["budget_cap"]))))
+        except (TypeError, ValueError):
+            budget_cap = defaults["budget_cap"]
+        strategy = str(raw.get("strategy", defaults["strategy"])).lower()
+        if strategy not in WALLET_STRATEGIES:
+            strategy = defaults["strategy"]
+        market: dict[str, Any] = {
+            "enabled": bool(raw.get("enabled", False)),
+            "auto_entry_enabled": bool(raw.get("auto_entry_enabled", raw.get("enabled", False))),
+            "budget_cap": budget_cap,
+            "strategy": strategy,
+        }
+        for key, default in (("auto_discount", 80.0), ("take_profit", 0.3), ("stop_loss", 0.6)):
+            try:
+                market[key] = max(0.0, min(1_000_000_000_000_000.0, float(raw.get(key, default))))
+            except (TypeError, ValueError):
+                market[key] = default
+        for key in ("auto_discount_mode", "take_profit_mode", "stop_loss_mode"):
+            mode = str(raw.get(key, defaults[key])).lower()
+            market[key] = mode if mode in {"amount", "percent"} else defaults[key]
+        result["markets"][name] = market
+    return result
+
+
+def load_wallet_settings() -> dict[str, Any]:
+    try:
+        saved = json.loads(WALLET_SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return _normalize_wallet_settings(saved)
+
+
+wallet_settings = load_wallet_settings()
 
 
 def load_workloads() -> dict[str, dict[str, bool]]:
@@ -175,6 +243,15 @@ def load_workloads() -> dict[str, dict[str, bool]]:
 
 
 workloads = load_workloads()
+if any(market.get("enabled") for market in wallet_settings.get("markets", {}).values()):
+    workloads["sections"]["terminal"] = True
+    for market_name, market in wallet_settings["markets"].items():
+        if market.get("enabled") and market_name in workloads["instruments"]:
+            workloads["instruments"][market_name] = True
+    try:
+        WORKLOADS_PATH.write_text(json.dumps(workloads, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def load_trading_settings() -> dict[str, int]:
@@ -1966,9 +2043,92 @@ def init_trades_db() -> None:
             balance REAL NOT NULL DEFAULT 100000
         )""")
         db.execute("INSERT OR IGNORE INTO paper_account (account_id, balance) VALUES (1, 100000)")
+        if wallet_settings.get("main_balance") is not None:
+            db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (wallet_settings["main_balance"],))
 
 
 init_trades_db()
+
+
+def _persist_wallet_settings(settings: dict[str, Any]) -> None:
+    temporary_path = WALLET_SETTINGS_PATH.with_suffix(".tmp")
+    temporary_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    os.replace(temporary_path, WALLET_SETTINGS_PATH)
+
+
+def _wallet_settings_with_main_balance() -> dict[str, Any]:
+    with sqlite3.connect(TRADES_DB_PATH) as db:
+        row = db.execute("SELECT balance FROM paper_account WHERE account_id = 1").fetchone()
+    result = {**wallet_settings, "main_balance": float(row[0]) if row else 100000.0}
+    result["markets"] = {name: dict(settings) for name, settings in wallet_settings["markets"].items()}
+    rows = state.get("rows", []) if not state.get("is_cached") else []
+    strategy_offsets = {"alpha": (0, 0), "beta": (-50, -50), "gamma": (0, -50)}
+    for name, market in result["markets"].items():
+        market_rows = [item for item in rows if str(item.get("index", "")).upper() == name and item.get("expiry")]
+        expiries = sorted({str(item.get("expiry")) for item in market_rows})
+        if not expiries:
+            market["required_cap"] = None
+            continue
+        expiry_rows = [item for item in market_rows if str(item.get("expiry")) == expiries[0]]
+        strikes = sorted({float(item.get("strike")) for item in expiry_rows
+                          if _wallet_number(item.get("strike")) and float(item.get("strike")) > 0})
+        quote = state.get("underlying_prices", {}).get(name, 0)
+        if isinstance(quote, dict):
+            quote = quote.get("price", quote.get("ltp", quote.get("value", 0)))
+        spot = _wallet_number(quote)
+        if not strikes or not spot or spot <= 0:
+            market["required_cap"] = None
+            continue
+        center = min(strikes, key=lambda strike: (abs(strike - spot), strike))
+        by_strike = {float(item["strike"]): item for item in expiry_rows if _wallet_number(item.get("strike"))}
+        lot_size = next((int(item.get("lot_size") or 0) for item in config.get("indices", [])
+                         if str(item.get("name", "")).upper() == name), 0)
+        requirements = {}
+        for strategy, offsets in strategy_offsets.items():
+            ce = min(strikes, key=lambda strike: (abs(strike - (center + offsets[0])), strike))
+            pe = min(strikes, key=lambda strike: (abs(strike - (center + offsets[1])), strike))
+            call = _wallet_number(by_strike.get(ce, {}).get("call"))
+            put = _wallet_number(by_strike.get(pe, {}).get("put"))
+            if call is not None and put is not None and call > 0 and put > 0 and lot_size > 0:
+                requirements[strategy] = (call + put) * lot_size
+        market["strategy_requirements"] = requirements
+        market["required_cap"] = max(requirements.values()) if len(requirements) == 3 else None
+    return result
+
+
+@app.get("/api/wallet-settings")
+def get_wallet_settings():
+    with lock:
+        return jsonify(_wallet_settings_with_main_balance())
+
+
+@app.post("/api/wallet-settings")
+def update_wallet_settings():
+    global wallet_settings
+    incoming = request.get_json(force=True)
+    try:
+        main_balance = float(incoming.get("main_balance"))
+    except (TypeError, ValueError):
+        return jsonify(error="Enter a valid main paper-wallet balance."), 400
+    if not math.isfinite(main_balance) or main_balance < 0 or main_balance > 1_000_000_000_000_000:
+        return jsonify(error="Main balance must be between ₹0 and ₹1,000,000,000,000,000."), 400
+    normalized = _normalize_wallet_settings({**incoming, "main_balance": main_balance})
+    try:
+        with lock:
+            wallet_settings = normalized
+            _persist_wallet_settings(wallet_settings)
+            with sqlite3.connect(TRADES_DB_PATH) as db:
+                db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (main_balance,))
+        if any(item.get("enabled") for item in normalized["markets"].values()):
+            next_workloads = {group: dict(values) for group, values in workloads.items()}
+            next_workloads["sections"]["terminal"] = True
+            for name, market in normalized["markets"].items():
+                if market.get("enabled"):
+                    next_workloads["instruments"][name] = True
+            save_workloads(next_workloads)
+    except OSError as exc:
+        return jsonify(error=f"Could not save wallet settings: {exc}"), 500
+    return jsonify(ok=True, settings=_wallet_settings_with_main_balance(), workloads=workloads)
 
 
 @app.get("/api/paper-account")
@@ -1980,6 +2140,7 @@ def get_paper_account():
 
 @app.post("/api/paper-account")
 def save_paper_account():
+    global wallet_settings
     payload = request.get_json() or {}
     try:
         balance = float(payload.get("balance"))
@@ -1989,6 +2150,12 @@ def save_paper_account():
         return jsonify(error="Balance must be between ₹0 and ₹1,000,000,000,000,000."), 400
     with sqlite3.connect(TRADES_DB_PATH) as db:
         db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (balance,))
+    with lock:
+        wallet_settings = {**wallet_settings, "main_balance": balance}
+        try:
+            _persist_wallet_settings(wallet_settings)
+        except OSError as exc:
+            log_event(f"Could not persist main wallet balance: {exc}", "error")
     return jsonify(ok=True, balance=balance)
 
 
@@ -2101,6 +2268,7 @@ def get_state():
     with lock:
         result["trading_settings"] = dict(trading_settings)
         result["midpoint_alerts"] = dict(midpoint_alerts)
+        result["wallet_settings"] = _wallet_settings_with_main_balance()
     result["refresh_seconds"] = float(config.get("refresh_seconds", 2.0))
     result["live_strikes_each_side"] = int(trading_settings.get("live_strikes_each_side", 3))
     # Full chains are fetched on demand by each Portfolio PnL card. Keep the

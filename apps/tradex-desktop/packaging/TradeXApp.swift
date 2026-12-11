@@ -47,6 +47,19 @@ final class TradeXAnimatedButton: NSButton {
     }
 }
 
+private struct WalletMarketControls {
+    let enabled: NSButton
+    let autoEntry: NSButton
+    let cap: NSTextField
+    let strategy: NSSegmentedControl
+    let autoDiscount: NSTextField
+    let autoDiscountMode: NSPopUpButton
+    let takeProfit: NSTextField
+    let takeProfitMode: NSPopUpButton
+    let stopLoss: NSTextField
+    let stopLossMode: NSPopUpButton
+}
+
 @main
 final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var window: NSWindow!
@@ -74,6 +87,9 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     private var telegramLiveScanIntervalPicker: NSPopUpButton!
     private var telegramLiveScanChatIDField: NSTextField!
     private var telegramStatusLabel: NSTextField!
+    private var walletMainBalanceField: NSTextField!
+    private var walletStatusLabel: NSTextField!
+    private var walletMarketControls: [String: WalletMarketControls] = [:]
     private var autoTradeCooldownPicker: NSPopUpButton!
     private var pairHistoryWindowPicker: NSPopUpButton!
     private var autoEntryConfirmationPicker: NSPopUpButton!
@@ -162,6 +178,15 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let line = NSBox(frame: NSRect(x: 24, y: y, width: 532, height: 1))
         line.boxType = .separator
         (currentContainer ?? window.contentView)?.addSubview(line)
+    }
+
+    private func walletModePicker(x: CGFloat, y: CGFloat) -> NSPopUpButton {
+        let picker = NSPopUpButton(frame: NSRect(x: x, y: y, width: 70, height: 24), pullsDown: false)
+        picker.addItems(withTitles: ["₹", "%"])
+        picker.item(at: 0)?.tag = 0
+        picker.item(at: 1)?.tag = 1
+        picker.selectItem(at: 1)
+        return picker
     }
 
     private func buildWindow() {
@@ -401,6 +426,110 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         testTelegramButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
         currentContainer?.addSubview(testTelegramButton)
 
+        let walletTab = page("Wallet")
+        let walletScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 604, height: 356))
+        walletScroll.hasVerticalScroller = true
+        walletScroll.drawsBackground = false
+        let walletDocument = NSView(frame: NSRect(x: 0, y: 0, width: 604, height: 930))
+        walletDocument.wantsLayer = true
+        walletScroll.documentView = walletDocument
+        walletTab.addSubview(walletScroll)
+        currentContainer = walletDocument
+
+        addLabel("PAPER WALLET", x: 18, y: 895, width: 300, size: 15, weight: .bold)
+        addLabel("Each enabled market uses the highest one-lot requirement across Alpha, Beta, and Gamma.", x: 18, y: 870, width: 560, size: 11).textColor = .secondaryLabelColor
+        addLabel("Main balance (₹)", x: 18, y: 833, width: 150, size: 12, weight: .medium)
+        walletMainBalanceField = NSTextField(string: "100000")
+        walletMainBalanceField.frame = NSRect(x: 170, y: 829, width: 190, height: 26)
+        walletMainBalanceField.delegate = self
+        walletDocument.addSubview(walletMainBalanceField)
+        addLabel("Enable Auto entry for a market, select its strategy, then set the discount, take profit, and stop loss. Paper trades run during live scanning.", x: 18, y: 801, width: 565, size: 10).textColor = .secondaryLabelColor
+
+        let walletNames = [
+            ("NIFTY", "NIFTY"), ("SENSEX", "SENSEX"), ("GOLDM", "Gold Mini"),
+            ("SILVERM", "Silver Mini"), ("CRUDEOILM", "Crude Oil Mini")
+        ]
+        for (marketIndex, market) in walletNames.enumerated() {
+            let bottom = CGFloat(665 - marketIndex * 120)
+            let card = NSBox(frame: NSRect(x: 12, y: bottom, width: 580, height: 112))
+            card.boxType = .custom
+            card.borderType = .lineBorder
+            card.borderColor = NSColor.systemTeal.withAlphaComponent(0.24)
+            card.fillColor = NSColor(calibratedRed: 0.04, green: 0.07, blue: 0.12, alpha: 0.72)
+            card.title = ""
+            walletDocument.addSubview(card)
+
+            let enabled = NSButton(checkboxWithTitle: "\(market.1) wallet", target: self, action: #selector(walletSettingsChanged(_:)))
+            enabled.frame = NSRect(x: 22, y: bottom + 82, width: 195, height: 22)
+            enabled.contentTintColor = .white
+            walletDocument.addSubview(enabled)
+            let autoEntry = NSButton(checkboxWithTitle: "Auto entry", target: self, action: #selector(walletSettingsChanged(_:)))
+            autoEntry.frame = NSRect(x: 218, y: bottom + 82, width: 145, height: 22)
+            autoEntry.contentTintColor = .systemTeal
+            walletDocument.addSubview(autoEntry)
+            addLabel("Max required ₹", x: 375, y: bottom + 84, width: 100, size: 10)
+            let cap = NSTextField(string: "0")
+            cap.frame = NSRect(x: 475, y: bottom + 81, width: 100, height: 24)
+            cap.isEditable = false
+            cap.isSelectable = true
+            walletDocument.addSubview(cap)
+
+            let strategy = NSSegmentedControl(labels: ["Alpha · 0 / 0", "Beta · −50 / −50", "Gamma · 0 / −50"], trackingMode: .selectOne, target: self, action: #selector(walletSettingsChanged(_:)))
+            strategy.frame = NSRect(x: 22, y: bottom + 52, width: 553, height: 25)
+            strategy.selectedSegment = 0
+            walletDocument.addSubview(strategy)
+
+            addLabel("Entry discount", x: 22, y: bottom + 29, width: 130, size: 9, weight: .medium)
+            let autoDiscount = NSTextField(string: "80")
+            autoDiscount.frame = NSRect(x: 22, y: bottom + 4, width: 68, height: 23)
+            autoDiscount.delegate = self
+            walletDocument.addSubview(autoDiscount)
+            let autoDiscountMode = walletModePicker(x: 94, y: bottom + 3)
+            walletDocument.addSubview(autoDiscountMode)
+
+            addLabel("Take profit", x: 210, y: bottom + 29, width: 130, size: 9, weight: .medium)
+            let takeProfit = NSTextField(string: "0.3")
+            takeProfit.frame = NSRect(x: 210, y: bottom + 4, width: 68, height: 23)
+            takeProfit.delegate = self
+            walletDocument.addSubview(takeProfit)
+            let takeProfitMode = walletModePicker(x: 282, y: bottom + 3)
+            walletDocument.addSubview(takeProfitMode)
+
+            addLabel("Stop loss", x: 400, y: bottom + 29, width: 100, size: 9, weight: .medium)
+            let stopLoss = NSTextField(string: "0.6")
+            stopLoss.frame = NSRect(x: 400, y: bottom + 4, width: 68, height: 23)
+            stopLoss.delegate = self
+            walletDocument.addSubview(stopLoss)
+            let stopLossMode = walletModePicker(x: 472, y: bottom + 3)
+            walletDocument.addSubview(stopLossMode)
+
+            for picker in [autoDiscountMode, takeProfitMode, stopLossMode] {
+                picker.target = self
+                picker.action = #selector(walletSettingsChanged(_:))
+            }
+            walletMarketControls[market.0] = WalletMarketControls(
+                enabled: enabled, autoEntry: autoEntry, cap: cap, strategy: strategy,
+                autoDiscount: autoDiscount, autoDiscountMode: autoDiscountMode,
+                takeProfit: takeProfit, takeProfitMode: takeProfitMode,
+                stopLoss: stopLoss, stopLossMode: stopLossMode
+            )
+        }
+
+        let saveWalletButton = TradeXAnimatedButton(frame: NSRect(x: 22, y: 82, width: 170, height: 30))
+        saveWalletButton.title = "Save wallet setup"
+        saveWalletButton.target = self
+        saveWalletButton.action = #selector(saveWalletSettingsClicked(_:))
+        saveWalletButton.isBordered = false
+        saveWalletButton.font = .systemFont(ofSize: 11, weight: .semibold)
+        saveWalletButton.contentTintColor = .systemTeal
+        saveWalletButton.layer?.backgroundColor = NSColor.systemTeal.withAlphaComponent(0.16).cgColor
+        walletDocument.addSubview(saveWalletButton)
+        walletStatusLabel = addLabel("Wallet settings are saved in TradeX.", x: 202, y: 88, width: 370, size: 10)
+        walletStatusLabel.textColor = .secondaryLabelColor
+        addLabel("Offsets are CE / PE strike points from ATM; nearest available strikes are used.", x: 22, y: 54, width: 560, size: 10).textColor = .secondaryLabelColor
+        walletScroll.contentView.scroll(to: NSPoint(x: 0, y: 574))
+        walletScroll.reflectScrolledClipView(walletScroll.contentView)
+
         let dashboardButton = TradeXAnimatedButton(frame: NSRect(x: 24, y: 20, width: 210, height: 34))
         dashboardButton.title = "Open TradeX Dashboard"
         dashboardButton.target = self
@@ -426,6 +555,7 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         minimumTradeHoldPicker.selectItem(withTag: defaults.object(forKey: "trade.minimumHoldSeconds") as? Int ?? 10)
         liveStrikesEachSidePicker.selectItem(withTag: defaults.object(forKey: "live.strikesEachSide") as? Int ?? 3)
         restoreTelegramSettings()
+        restoreWalletSettings()
         if defaults.bool(forKey: "native.workloads.saved") {
             for (key, control) in sectionControls { control.state = defaults.bool(forKey: "section.\(key)") ? .on : .off }
             for (key, control) in marketControls { control.state = defaults.bool(forKey: "market.\(key)") ? .on : .off }
@@ -474,6 +604,124 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/TradeX/data", isDirectory: true)
             .appendingPathComponent("telegram_settings.json")
+    }
+
+    private func walletSettingsURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/TradeX/data", isDirectory: true)
+            .appendingPathComponent("wallet_settings.json")
+    }
+
+    private func restoreWalletSettings() {
+        let saved = readDataJSON("wallet_settings.json") ?? [:]
+        walletMainBalanceField.stringValue = String(saved["main_balance"] as? Double ?? 100000)
+        let markets = saved["markets"] as? [String: [String: Any]] ?? [:]
+        for (name, controls) in walletMarketControls {
+            let market = markets[name] ?? [:]
+            controls.enabled.state = (market["enabled"] as? Bool ?? false) ? .on : .off
+            controls.autoEntry.state = (market["auto_entry_enabled"] as? Bool ?? (market["enabled"] as? Bool ?? false)) ? .on : .off
+            controls.autoEntry.isEnabled = controls.enabled.state == .on
+            controls.cap.stringValue = "0"
+            let strategy = String(market["strategy"] as? String ?? "alpha").lowercased()
+            controls.strategy.selectedSegment = ["alpha", "beta", "gamma"].firstIndex(of: strategy) ?? 0
+            controls.autoDiscount.stringValue = String(market["auto_discount"] as? Double ?? 80)
+            controls.autoDiscountMode.selectItem(at: (market["auto_discount_mode"] as? String ?? "percent") == "amount" ? 0 : 1)
+            controls.takeProfit.stringValue = String(market["take_profit"] as? Double ?? 0.3)
+            controls.takeProfitMode.selectItem(at: (market["take_profit_mode"] as? String ?? "percent") == "amount" ? 0 : 1)
+            controls.stopLoss.stringValue = String(market["stop_loss"] as? Double ?? 0.6)
+            controls.stopLossMode.selectItem(at: (market["stop_loss_mode"] as? String ?? "percent") == "amount" ? 0 : 1)
+        }
+        walletStatusLabel.stringValue = "Wallet settings are saved in TradeX."
+    }
+
+    private func walletSettingsPayload() -> [String: Any]? {
+        guard let mainBalance = Double(walletMainBalanceField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+              mainBalance.isFinite, mainBalance >= 0 else {
+            walletStatusLabel.stringValue = "Enter a valid non-negative main balance."
+            return nil
+        }
+        var markets: [String: [String: Any]] = [:]
+        for (name, controls) in walletMarketControls {
+            guard let cap = Double(controls.cap.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), cap.isFinite, cap >= 0,
+                  let autoDiscount = Double(controls.autoDiscount.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), autoDiscount.isFinite, autoDiscount >= 0,
+                  let takeProfit = Double(controls.takeProfit.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), takeProfit.isFinite, takeProfit >= 0,
+                  let stopLoss = Double(controls.stopLoss.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)), stopLoss.isFinite, stopLoss >= 0 else {
+                walletStatusLabel.stringValue = "Enter non-negative numbers for each market cap, discount, take profit, and stop loss."
+                return nil
+            }
+            if controls.enabled.state == .on && controls.autoEntry.state == .on && autoDiscount <= 0 {
+                walletStatusLabel.stringValue = "Auto discount must be greater than zero for enabled markets."
+                return nil
+            }
+            let strategy = ["alpha", "beta", "gamma"][min(max(controls.strategy.selectedSegment, 0), 2)]
+            markets[name] = [
+                "enabled": controls.enabled.state == .on,
+                "auto_entry_enabled": controls.autoEntry.state == .on,
+                "budget_cap": cap,
+                "strategy": strategy,
+                "auto_discount": autoDiscount,
+                "auto_discount_mode": controls.autoDiscountMode.indexOfSelectedItem == 0 ? "amount" : "percent",
+                "take_profit": takeProfit,
+                "take_profit_mode": controls.takeProfitMode.indexOfSelectedItem == 0 ? "amount" : "percent",
+                "stop_loss": stopLoss,
+                "stop_loss_mode": controls.stopLossMode.indexOfSelectedItem == 0 ? "amount" : "percent"
+            ]
+        }
+        return ["main_balance": mainBalance, "markets": markets]
+    }
+
+    @objc private func walletSettingsChanged(_ sender: Any?) {
+        for controls in walletMarketControls.values {
+            controls.autoEntry.isEnabled = controls.enabled.state == .on
+        }
+        saveWalletSettings()
+    }
+
+    @objc private func saveWalletSettingsClicked(_ sender: NSButton) {
+        saveWalletSettings()
+    }
+
+    private func saveWalletSettings() {
+        guard let payload = walletSettingsPayload() else { return }
+        do {
+            let directory = walletSettingsURL().deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: walletSettingsURL(), options: .atomic)
+            let markets = payload["markets"] as? [String: [String: Any]] ?? [:]
+            let enabledMarkets = markets.filter { $0.value["enabled"] as? Bool == true }.map(\.key)
+            if !enabledMarkets.isEmpty {
+                sectionControls["terminal"]?.state = .on
+                for name in enabledMarkets { marketControls[name]?.state = .on }
+                defaults.set(true, forKey: "native.workloads.saved")
+                saveNativeSettings()
+            }
+            let workloadData = try JSONSerialization.data(withJSONObject: workloadPayload(), options: [.prettyPrinted, .sortedKeys])
+            try workloadData.write(to: directory.appendingPathComponent("workloads.json"), options: .atomic)
+            walletStatusLabel.stringValue = backend?.isRunning == true
+                ? "Saving wallet settings to the local service…"
+                : "Saved in TradeX. Start live scanning to run enabled strategies."
+            guard backend?.isRunning == true else { return }
+            postJSON(path: "/api/wallet-settings", body: payload, retries: 2) { [weak self] data, response, error in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if error == nil && statusCode == 200 {
+                        if let result = try? JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any],
+                           let workloads = result["workloads"] as? [String: Any] {
+                            self.applyWorkloads(workloads)
+                            self.defaults.set(true, forKey: "native.workloads.saved")
+                        }
+                        self.walletStatusLabel.stringValue = "Wallet settings saved and synced to the dashboard."
+                    } else {
+                        let body = try? JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any]
+                        self.walletStatusLabel.stringValue = body?["error"] as? String ?? "Saved locally; dashboard sync failed."
+                    }
+                }
+            }
+        } catch {
+            walletStatusLabel.stringValue = "Could not save wallet settings: \(error.localizedDescription)"
+        }
     }
 
     private func restoreTelegramSettings() {
@@ -819,7 +1067,17 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         postJSON(path: "/api/trading-settings", body: tradingSettingsPayload(), retries: 2) { _, _, _ in }
     }
 
-    func controlTextDidEndEditing(_ obj: Notification) { alertSettingsChanged(nil) }
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField else { return }
+        if field === alertBelow || field === alertAbove {
+            alertSettingsChanged(nil)
+            return
+        }
+        let isWalletField = field === walletMainBalanceField || walletMarketControls.values.contains { controls in
+            field === controls.autoDiscount || field === controls.takeProfit || field === controls.stopLoss
+        }
+        if isWalletField { saveWalletSettings() }
+    }
 
     private func applyWorkloads(_ value: [String: Any]?) {
         guard let value = value else { return }
@@ -901,6 +1159,14 @@ final class TradeXApp: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
                 self.isScanning = result["scanning"] as? Bool ?? false
                 self.refreshSeconds = max(1, result["refresh_seconds"] as? Double ?? 2)
                 self.lastUpdate = self.parseDate(result["last_update"] as? String)
+                if let wallet = result["wallet_settings"] as? [String: Any],
+                   let markets = wallet["markets"] as? [String: [String: Any]] {
+                    for (name, controls) in self.walletMarketControls {
+                        if let required = markets[name]?["required_cap"] as? Double, required > 0 {
+                            controls.cap.stringValue = String(format: "%.2f", required)
+                        }
+                    }
+                }
                 if let workloads = result["workloads"] as? [String: Any] {
                     let sections = workloads["sections"] as? [String: Bool] ?? [:]
                     let instruments = workloads["instruments"] as? [String: Bool] ?? [:]

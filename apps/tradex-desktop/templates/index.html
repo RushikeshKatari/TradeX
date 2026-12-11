@@ -551,7 +551,7 @@
 
 
     <!-- ====================================================================
-         TAB 5: Activity Logs & System Audit
+         TAB 6: Activity Logs & System Audit
          ==================================================================== -->
     <div id="panel-logs" class="tab-panel">
       <div class="card">
@@ -825,20 +825,9 @@
   <div class="modal-backdrop" id="pairAlertModal" onclick="if(event.target===this)closePairAlertSettings()">
     <div class="modal-box pair-alert-modal">
       <div class="modal-header">
-        <div><div class="modal-title">Pair alerts</div><div id="pairAlertContract" class="form-hint">Auto-entry and discount alerts apply only to this pair.</div></div>
+        <div><div class="modal-title">Pair alerts</div><div id="pairAlertContract" class="form-hint">Discount alarms apply only to this pair. Auto-entry settings are in the TradeX app.</div></div>
         <button class="modal-close" type="button" onclick="closePairAlertSettings()">✕</button>
       </div>
-      <section class="pair-alert-section">
-        <label class="pair-alert-toggle"><input id="pairAutoEnterEnabled" type="checkbox" onchange="togglePairAutoEnterFields()"><span>Auto-enter this pair</span></label>
-        <div class="form-hint">This setting is saved for this pair only. Enable it separately on any other pair you want to trade automatically.</div>
-        <div id="pairAutoEnterFields" class="pair-alert-fields" hidden>
-          <div class="form-group"><label for="pairAutoTarget">Take profit</label><div class="pair-alert-value-row"><input id="pairAutoTarget" class="form-control" type="number" min="0" step="any" placeholder="Optional"><select id="pairAutoTargetMode" class="form-control" aria-label="Take profit mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div><div id="pairAutoTargetEstimate" class="form-hint pair-risk-estimate" aria-live="polite"></div></div>
-          <div class="form-group"><label for="pairAutoStop">Stop loss</label><div class="pair-alert-value-row"><input id="pairAutoStop" class="form-control" type="number" min="0" step="any" placeholder="Optional"><select id="pairAutoStopMode" class="form-control" aria-label="Stop loss mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div><div id="pairAutoStopEstimate" class="form-hint pair-risk-estimate" aria-live="polite"></div></div>
-          <div class="form-group"><label for="pairAutoEntryDiscount">Auto-enter when discount reaches</label><div class="pair-alert-value-row"><input id="pairAutoEntryDiscount" class="form-control" type="number" min="0" step="any" placeholder="Enter threshold"><select id="pairAutoEntryDiscountMode" class="form-control" aria-label="Auto-entry discount mode"><option value="amount">₹ amount</option><option value="percent">Percent</option></select></div></div>
-          <div class="form-hint">This pair enters once per discount cycle after its discount stays at or above your threshold for more than 3 seconds. The timer resets if the discount falls below the threshold. Current discount is maximum observed requirement minus current requirement; discount percent is current discount ÷ max discount × 100. Risk percentages use estimated pair entry capital (CE + PE). Paper balance and recommendation budget limits still apply. Alerts run only while this pair is currently recommended.</div>
-          <div id="pairAutoEntryStatus" class="form-hint pair-auto-entry-status" role="status"></div>
-        </div>
-      </section>
       <section class="pair-alert-section">
         <label class="pair-alert-toggle"><input id="pairDiscountAlarmEnabled" type="checkbox" onchange="togglePairDiscountFields()"><span>Discount alarm</span></label>
         <div id="pairDiscountFields" class="pair-alert-fields" hidden>
