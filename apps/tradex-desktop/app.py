@@ -1842,69 +1842,405 @@ def _format_telegram_inr(value: Any) -> str:
 
 
 def _render_trade_card(trade: dict[str, Any]) -> bytes:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont
 
     legs = trade.get("exit_legs") or []
-    height = max(520, 355 + len(legs) * 132)
-    image = Image.new("RGB", (1040, height), "#080f1c")
+    position = trade.get("position") or {}
+    try:
+        realized = float(trade.get("realized_pnl") or 0)
+    except (TypeError, ValueError):
+        realized = 0.0
+    positive = realized >= 0
+    outcome = "#00E69A" if positive else "#FF3D62"
+    outcome_dim = "#09231F" if positive else "#2B111B"
+    blue = "#20C8FF"
+    blue_dim = "#081A2A"
+    width, height = 720, 1600
+
+    # The tall canvas follows the reference composition: brand, portfolio-style
+    # result summary, a framed completed trade, then the TradeX footer.
+    image = Image.new("RGB", (width, height), "#040A13")
+    pixels = image.load()
+    for y in range(height):
+        fade = y / max(1, height - 1)
+        row = (3 + int(3 * fade), 8 + int(6 * fade), 17 + int(12 * fade))
+        for x in range(width):
+            pixels[x, y] = row
     draw = ImageDraw.Draw(image)
+    for offset in range(-height, width, 160):
+        draw.polygon([(offset, 0), (offset + 64, 0), (offset + height + 64, height),
+                      (offset + height, height)], fill="#071321")
+    draw.polygon([(0, 0), (70, 0), (0, 70)], fill="#092B3A")
+    draw.polygon([(width, height), (width - 120, height), (width, height - 150)], fill="#091638")
+    draw.line([(0, 0), (0, 70), (70, 0)], fill="#16C8F5", width=2)
+
     font_paths = {
-        "regular": ["/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc"],
-        "bold": ["/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc"],
+        "regular": [
+            "/System/Library/Fonts/HelveticaNeue.ttc",
+            "/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "C:/Windows/Fonts/Nirmala.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ],
+        "bold": [
+            "/System/Library/Fonts/HelveticaNeue.ttc",
+            "/System/Library/Fonts/Supplemental/Devanagari Sangam MN.ttc",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "C:/Windows/Fonts/NirmalaB.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+        ],
     }
 
     def font(size: int, bold: bool = False):
-        for path in font_paths["bold" if bold else "regular"]:
+        for font_path in font_paths["bold" if bold else "regular"]:
             try:
-                return ImageFont.truetype(path, size)
+                index = 1 if bold and font_path.endswith("HelveticaNeue.ttc") else 0
+                return ImageFont.truetype(font_path, size, index=index)
             except OSError:
                 continue
         return ImageFont.load_default()
 
-    f_small, f_body, f_title = font(19), font(23), font(31, True)
-    draw.rounded_rectangle((24, 24, 1016, height - 24), radius=26, fill="#0d1728", outline="#294365", width=2)
-    draw.text((60, 54), "TRADEX  /  TRADE COMPLETED", fill="#73d2ff", font=f_small)
-    position = trade.get("position") or {}
-    symbol = str(position.get("index") or "Trade")
-    strategy = str(position.get("strategy") or "Options position")
-    draw.text((60, 96), f"{symbol}  ·  {strategy}", fill="#f3f7fc", font=f_title)
-    expiry = str(position.get("expiry") or "Expiry unavailable")
-    closed_at = str(trade.get("closed_at") or "")
-    draw.text((60, 145), f"{expiry}   ·   {closed_at}", fill="#9aacc3", font=f_small)
+    f_micro = font(13)
+    f_small = font(16)
+    f_body = font(19)
+    f_title = font(27, True)
+    f_brand = font(37, True)
+    f_hero = font(48, True)
+    f_metric = font(23, True)
 
-    realized = float(trade.get("realized_pnl") or 0)
-    pnl_color = "#36d399" if realized >= 0 else "#fb7185"
-    pnl_label = f"{ '+' if realized >= 0 else '−'}{_format_telegram_inr(abs(realized))}"
-    draw.rounded_rectangle((700, 70, 972, 143), radius=17, fill="#111f33", outline="#294365", width=1)
-    draw.text((723, 85), pnl_label, fill=pnl_color, font=f_title)
-    draw.text((725, 122), "REALIZED P&L", fill="#91a2b9", font=f_small)
+    def fit_font(text: str, size: int, max_width: int, bold: bool = False, min_size: int = 12):
+        chosen = font(size, bold)
+        while draw.textlength(text, font=chosen) > max_width and size > min_size:
+            size -= 1
+            chosen = font(size, bold)
+        return chosen
 
-    y = 205
+    def glow_round(box: tuple[int, int, int, int], color: str, radius: int = 18,
+                   width_px: int = 7, blur: int = 14, alpha: int = 170):
+        layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        glow_draw = ImageDraw.Draw(layer)
+        glow_draw.rounded_rectangle(box, radius=radius,
+                                     outline=(*ImageColor.getrgb(color), alpha), width=width_px)
+        layer = layer.filter(ImageFilter.GaussianBlur(blur))
+        nonlocal image, draw
+        image = Image.alpha_composite(image.convert("RGBA"), layer).convert("RGB")
+        draw = ImageDraw.Draw(image)
+
+    def fmt(value: Any) -> str:
+        return _format_telegram_inr(value)
+
+    # Work out the actual saved cash flows and per-leg values.
+    cash_in = 0.0
+    cash_out = 0.0
+    prepared_legs = []
+    fallback_lot_size = position.get("lot_size") or position.get("units") or 1
     for leg in legs:
-        side = str(leg.get("side") or "")
-        strike = str(leg.get("strike") or "")
-        lots = int(leg.get("lots") or 1)
-        entry = float(leg.get("entry_price", leg.get("entry", 0)) or 0)
-        exit_price = float(leg.get("exit_price") or 0)
-        lot_size = float(leg.get("lotSize") or position.get("lot_size") or position.get("units") or 1)
-        leg_pnl = (exit_price - entry) * lots * lot_size
-        change = exit_price - entry
-        color = "#36d399" if change >= 0 else "#fb7185"
-        draw.rounded_rectangle((60, y, 980, y + 112), radius=15, fill="#101d30", outline="#253c5b", width=1)
-        draw.text((84, y + 18), f"{strike} {side}", fill="#f3f7fc", font=f_title)
-        draw.text((420, y + 24), f"{lots} lot{'s' if lots != 1 else ''}", fill="#9aacc3", font=f_body)
-        draw.text((84, y + 70), f"Buy  {_format_telegram_inr(entry)}", fill="#c7d4e5", font=f_body)
-        draw.text((365, y + 70), f"Sell  {_format_telegram_inr(exit_price)}", fill="#c7d4e5", font=f_body)
-        draw.text((665, y + 70), f"{ '+' if change >= 0 else '−'}{_format_telegram_inr(abs(change))} / unit", fill=color, font=f_body)
-        draw.text((840, y + 22), f"P&L { '+' if leg_pnl >= 0 else '−'}{_format_telegram_inr(abs(leg_pnl))}", fill="#36d399" if leg_pnl >= 0 else "#fb7185", font=f_small)
-        y += 132
+        try:
+            lots = max(1, int(float(leg.get("lots") or 1)))
+            entry = float(leg.get("entry_price", leg.get("entry", 0)) or 0)
+            exit_price = float(leg.get("exit_price") or 0)
+            lot_size = float(leg.get("lotSize") or fallback_lot_size or 1)
+        except (TypeError, ValueError):
+            lots, entry, exit_price, lot_size = 1, 0.0, 0.0, 1.0
+        leg_pnl = float(leg.get("pnl") if leg.get("pnl") is not None else
+                        (exit_price - entry) * lots * lot_size)
+        units = int(lot_size * lots)
+        cash_in += entry * units
+        cash_out += exit_price * units
+        prepared_legs.append((leg, lots, entry, exit_price, lot_size, units, leg_pnl))
+    roi = realized / cash_in * 100 if cash_in else 0.0
 
-    if trade.get("exit_reason"):
-        draw.text((60, height - 72), f"Exit reason: {trade['exit_reason']}", fill="#9aacc3", font=f_small)
+    # Brand header and overview chip.
+    logo_paths = [
+        Path(__file__).resolve().parent / "assets" / "TradeX-Logo-Source.png",
+        Path(__file__).resolve().parent.parent / "TradeX-Logo-Source.png",
+    ]
+    for logo_path in logo_paths:
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            bbox = logo.getchannel("A").getbbox()
+            if bbox:
+                logo = logo.crop(bbox)
+            logo.thumbnail((72, 66), Image.Resampling.LANCZOS)
+            image_rgba = image.convert("RGBA")
+            image_rgba.alpha_composite(logo, (37, 62))
+            image = image_rgba.convert("RGB")
+            draw = ImageDraw.Draw(image)
+            break
+        except (OSError, ValueError):
+            continue
+    draw.text((124, 72), "TRADE", fill="#F5F8FF", font=f_brand)
+    draw.text((246, 72), "X", fill=blue, font=f_brand)
+    draw.line((125, 119, 288, 119), fill="#16546C", width=2)
+    draw.text((126, 126), "TRADE  ·  TRACK  ·  GROW", fill="#9BAFC0", font=f_micro)
+
+    overview_chip = (445, 73, 686, 127)
+    glow_round(overview_chip, blue, radius=27, width_px=5, blur=12, alpha=110)
+    draw.rounded_rectangle(overview_chip, radius=27, fill="#071521", outline="#1B526B", width=1)
+    draw.ellipse((465, 92, 482, 109), fill="#00E69A")
+    draw.text((496, 88), "PORTFOLIO OVERVIEW", fill="#D9E6F4", font=f_small)
+
+    # Summary numbers are derived from this completed trade, never guessed from
+    # an account balance that is not part of the Telegram payload.
+    summary_box = (30, 194, 690, 422)
+    glow_round(summary_box, blue, radius=26, width_px=7, blur=20, alpha=115)
+    draw.rounded_rectangle(summary_box, radius=25, fill="#07141F", outline="#155069", width=1)
+    draw.text((60, 219), "TRADE EXIT VALUE", fill="#AFC2D4", font=f_body)
+    summary_amount = fmt(cash_out if prepared_legs else realized)
+    hero_font = fit_font(summary_amount, 47, 375, True, 30)
+    draw.text((58, 253), summary_amount, fill="#F5F8FF", font=hero_font)
+
+    roi_text = f"{'+' if roi >= 0 else '−'}{abs(roi):.2f}%"
+    pnl_text = f"{'+' if realized >= 0 else '−'}{fmt(abs(realized))}"
+    if positive:
+        draw.polygon([(62, 368), (73, 347), (84, 368)], fill=outcome)
+    else:
+        draw.polygon([(62, 349), (84, 349), (73, 370)], fill=outcome)
+    draw.text((94, 342), roi_text, fill=outcome, font=font(27, True))
+    draw.line((211, 346, 211, 377), fill="#3A5063", width=2)
+    pnl_small_font = fit_font(pnl_text, 24, 205, True, 16)
+    draw.text((230, 348), pnl_text, fill=outcome, font=pnl_small_font)
+
+    # Candle tape and glowing path are ornamental, while the result and prices
+    # shown elsewhere on the card come from the saved trade.
+    chart_box = (390, 216, 671, 396)
+    for gy in (245, 281, 317, 353, 380):
+        draw.line((chart_box[0] + 8, gy, chart_box[2] - 8, gy), fill="#142B3A", width=1)
+    candles = [
+        (408, 310, 367, 330, 318, True), (433, 288, 348, 319, 298, True),
+        (458, 299, 371, 302, 340, False), (483, 271, 346, 339, 286, True),
+        (508, 283, 365, 289, 323, False), (533, 257, 337, 320, 271, True),
+        (558, 268, 356, 275, 325, False), (583, 239, 323, 322, 253, True),
+        (608, 248, 343, 256, 297, False), (633, 222, 310, 296, 236, True),
+        (658, 210, 288, 239, 224, True),
+    ]
+    tape_path = []
+    for x, high, low, open_y, close_y, bullish in candles:
+        if not positive:
+            high, low, open_y, close_y = 600 - low, 600 - high, 600 - open_y, 600 - close_y
+            bullish = not bullish
+        candle_color = "#05C98B" if bullish else "#E84762"
+        draw.line((x + 7, high, x + 7, low), fill=candle_color, width=2)
+        draw.rounded_rectangle((x, min(open_y, close_y), x + 14, max(open_y, close_y)),
+                               radius=2, fill=candle_color)
+        tape_path.append((x + 7, close_y))
+    tape_glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(tape_glow).line(tape_path, fill=(*ImageColor.getrgb(outcome), 190),
+                                   width=9, joint="curve")
+    tape_glow = tape_glow.filter(ImageFilter.GaussianBlur(13))
+    image = Image.alpha_composite(image.convert("RGBA"), tape_glow).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    draw.line(tape_path, fill=outcome, width=4, joint="curve")
+    draw.ellipse((tape_path[-1][0] - 4, tape_path[-1][1] - 4,
+                  tape_path[-1][0] + 4, tape_path[-1][1] + 4), fill="#E9FFF8")
+
+    # Main chamfered TradeX card with a layered blue neon rim.
+    legs_top = 733
+    leg_height = 158
+    leg_gap = 18
+    leg_count = max(1, len(prepared_legs))
+    leg_bottom = legs_top + leg_count * leg_height + max(0, leg_count - 1) * leg_gap
+    metrics_top = max(legs_top + leg_height + 24, leg_bottom + 24)
+    exit_top = metrics_top + 104
+    exit_bottom = exit_top + 116
+    card_top = 448
+    card_bottom = max(1392, exit_bottom + 42)
+    frame = [(47, card_top), (673, card_top), (697, card_top + 25),
+             (697, card_bottom - 25), (673, card_bottom), (47, card_bottom),
+             (23, card_bottom - 25), (23, card_top + 25)]
+    frame_closed = frame + [frame[0]]
+    frame_glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(frame_glow).line(frame_closed, fill=(25, 190, 255, 230), width=15, joint="curve")
+    frame_glow = frame_glow.filter(ImageFilter.GaussianBlur(24))
+    image = Image.alpha_composite(image.convert("RGBA"), frame_glow).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    draw.polygon(frame, fill="#06121E", outline=blue, width=2)
+
+    inner = [(51, card_top + 8), (669, card_top + 8), (689, card_top + 28),
+             (689, card_bottom - 28), (669, card_bottom - 8), (51, card_bottom - 8),
+             (31, card_bottom - 28), (31, card_top + 28)]
+    mask = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(mask).polygon(inner, fill=255)
+    facets = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    facet_draw = ImageDraw.Draw(facets)
+    facet_draw.polygon([(31, card_top + 28), (140, card_top + 8), (31, card_top + 160)],
+                       fill=(10, 169, 207, 35))
+    facet_draw.polygon([(689, card_bottom - 28), (565, card_bottom - 8),
+                        (689, card_bottom - 188)], fill=(27, 110, 255, 35))
+    for offset in range(-height, width, 160):
+        facet_draw.line((offset, card_top, offset + card_bottom - card_top,
+                         card_bottom), fill=(24, 132, 188, 25), width=34)
+    clipped_facets = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    clipped_facets.paste(facets, (0, 0), mask)
+    image = Image.alpha_composite(image.convert("RGBA"), clipped_facets).convert("RGB")
+    draw = ImageDraw.Draw(image)
+    draw.line(frame_closed, fill="#38D7FF", width=2, joint="curve")
+    draw.line([(47, card_top), (673, card_top), (697, card_top + 25)],
+              fill="#48D9FF", width=3, joint="curve")
+    draw.line([(697, card_bottom - 25), (673, card_bottom), (47, card_bottom)],
+              fill="#5578FF", width=3, joint="curve")
+
+    # Card identity and completed badge.
+    if logo_paths:
+        for logo_path in logo_paths:
+            try:
+                logo = Image.open(logo_path).convert("RGBA")
+                bbox = logo.getchannel("A").getbbox()
+                if bbox:
+                    logo = logo.crop(bbox)
+                logo.thumbnail((49, 48), Image.Resampling.LANCZOS)
+                image_rgba = image.convert("RGBA")
+                image_rgba.alpha_composite(logo, (59, 477))
+                image = image_rgba.convert("RGB")
+                draw = ImageDraw.Draw(image)
+                break
+            except (OSError, ValueError):
+                continue
+    draw.text((119, 480), "TRADE", fill="#F4F8FF", font=font(27, True))
+    draw.text((205, 480), "X", fill=blue, font=font(27, True))
+    badge = (466, 480, 656, 523)
+    glow_round(badge, "#00E69A", radius=23, width_px=5, blur=11, alpha=120)
+    draw.rounded_rectangle(badge, radius=22, fill="#09231F", outline="#00E69A", width=1)
+    draw.ellipse((481, 493, 498, 510), fill="#00E69A")
+    draw.line((486, 501, 491, 506, 494, 496), fill="#03140F", width=2)
+    draw.text((507, 493), "TRADE COMPLETED", fill="#EAF6FF", font=f_micro)
+    draw.line((59, 543, 660, 543), fill="#294052", width=1)
+
+    symbol = str(position.get("index") or "TRADE").upper()
+    strategy = str(position.get("strategy") or "Options position")
+    heading = f"{symbol}  ·  {strategy}"
+    draw.text((62, 558), heading, fill="#F5F7FA", font=fit_font(heading, 27, 590, True, 17))
+
+    expiry = str(position.get("expiry") or "Expiry unavailable")
+    def parse_time(value: Any):
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed.astimezone() if parsed.tzinfo else parsed.astimezone()
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    opened_raw = trade.get("opened_at") or position.get("opened_at") or position.get("created_at") or ""
+    closed_raw = trade.get("closed_at") or ""
+    opened_dt = parse_time(opened_raw)
+    closed_dt = parse_time(closed_raw)
+    closed_label = closed_dt.strftime("%d %b %Y, %I:%M:%S %p %Z") if closed_dt else str(closed_raw or "—")
+    opened_label = opened_dt.strftime("%d %b %Y, %I:%M:%S %p %Z") if opened_dt else str(opened_raw or "—")
+    held_label = "—"
+    if opened_dt and closed_dt:
+        elapsed = max(0, int((closed_dt - opened_dt).total_seconds()))
+        days, remainder = divmod(elapsed, 86400)
+        hours, remainder = divmod(remainder, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        held_label = " ".join(value for value in (
+            f"{days}d" if days else "", f"{hours}h" if hours else "",
+            f"{minutes}m" if minutes else "", f"{seconds}s" if not days else "",
+        ) if value) or "0s"
+    draw.text((63, 602), f"EXPIRY  {expiry}", fill="#BBCADB", font=f_small)
+    draw.text((340, 602), f"CLOSED  {closed_label}", fill="#BBCADB",
+              font=fit_font(f"CLOSED  {closed_label}", 15, 316, False, 11))
+
+    info_box = (59, 632, 661, 704)
+    draw.rounded_rectangle(info_box, radius=14, fill="#091A29", outline="#193B50", width=1)
+    info_columns = [(77, "OPENED", opened_label), (320, "HOLD TIME", held_label)]
+    for x, label, value in info_columns:
+        draw.text((x, 641), label, fill=blue, font=f_micro)
+        draw.text((x, 664), value, fill="#D3DDE8", font=fit_font(value, 15, 315 if x == 77 else 315, False, 11))
+
+    # Each contract gets its own large, outcome-colored panel.
+    if not prepared_legs:
+        draw.rounded_rectangle((59, legs_top, 661, legs_top + leg_height), radius=18,
+                               fill="#091724", outline="#20465A", width=1)
+        draw.text((82, legs_top + 65), "No contract leg details were saved for this trade.",
+                  fill="#B6C5D2", font=f_body)
+    for index, (leg, lots, entry, exit_price, lot_size, units, leg_pnl) in enumerate(prepared_legs):
+        y = legs_top + index * (leg_height + leg_gap)
+        side = str(leg.get("side") or "").upper()
+        strike = str(leg.get("strike") or "—")
+        leg_color = "#00E69A" if leg_pnl >= 0 else "#FF3D62"
+        leg_fill = "#071B1D" if leg_pnl >= 0 else "#1D111B"
+        leg_box = (59, y, 661, y + leg_height)
+        draw.rounded_rectangle(leg_box, radius=19, fill=leg_fill, outline=leg_color, width=1)
+        glow_round(leg_box, leg_color, radius=20, width_px=7, blur=13, alpha=110)
+        draw.rounded_rectangle(leg_box, radius=19, outline="#175343" if leg_pnl >= 0 else "#63283A", width=1)
+        draw.rounded_rectangle((59, y + 15, 69, y + leg_height - 15), radius=5, fill=leg_color)
+        heading_leg = f"{strike}  {side}"
+        draw.text((88, y + 20), heading_leg, fill="#F5F8FC", font=font(25, True))
+        pnl_leg_text = f"P&L  {'+' if leg_pnl >= 0 else '−'}{fmt(abs(leg_pnl))}"
+        draw.text((661 - draw.textlength(pnl_leg_text, font=font(21, True)) - 18, y + 23),
+                  pnl_leg_text, fill=leg_color, font=font(21, True))
+        draw.line((88, y + 61, 635, y + 61), fill="#253B49", width=1)
+        draw.text((89, y + 75), f"BUY   {fmt(entry)}", fill="#D3DDE8", font=f_body)
+        draw.text((310, y + 75), f"SELL   {fmt(exit_price)}", fill="#D3DDE8", font=f_body)
+        unit_change = exit_price - entry
+        unit_text = f"{'+' if unit_change >= 0 else '−'}{fmt(abs(unit_change))} / unit"
+        draw.text((661 - draw.textlength(unit_text, font=f_small) - 20, y + 79),
+                  unit_text, fill=leg_color, font=f_small)
+        details = (f"{lots} lot{'s' if lots != 1 else ''}  ·  {units:,} units  ·  "
+                   f"Buy value {fmt(entry * units)}  ·  Sell value {fmt(exit_price * units)}")
+        draw.text((89, y + 119), details, fill="#91A6B7", font=fit_font(details, 13, 535, False, 10))
+
+    metrics_box = (59, metrics_top, 661, metrics_top + 82)
+    draw.rounded_rectangle(metrics_box, radius=15, fill="#091A29", outline="#193B50", width=1)
+    entry_spot = position.get("entry_spot", position.get("spot"))
+    exit_spot = trade.get("exit_spot", position.get("exit_spot"))
+    max_profit = position.get("max_profit_achieved")
+    max_drawdown = position.get("max_drawdown")
+    market_metrics = [
+        ("ENTRY SPOT", fmt(entry_spot) if entry_spot is not None else "—", "#D5E1EB"),
+        ("EXIT SPOT", fmt(exit_spot) if exit_spot is not None else "—", "#D5E1EB"),
+        ("MAX PROFIT", f"+{fmt(abs(float(max_profit)))}" if max_profit is not None else "—", "#00E69A"),
+        ("MAX DRAWDOWN", f"−{fmt(abs(float(max_drawdown)))}" if max_drawdown is not None else "—", "#FF3D62"),
+    ]
+    for index, (label, value, color) in enumerate(market_metrics):
+        x = 76 + index * 146
+        draw.text((x, metrics_top + 12), label, fill=blue if index < 2 else "#91A6B7", font=font(11))
+        draw.text((x, metrics_top + 40), value, fill=color, font=fit_font(value, 16, 135, True, 11))
+
+    exit_box = (59, exit_top + 20, 661, exit_bottom)
+    draw.rounded_rectangle(exit_box, radius=15, fill="#091A29", outline="#193B50", width=1)
+    draw.ellipse((78, exit_top + 42, 105, exit_top + 69), fill="#102D40", outline=blue, width=1)
+    draw.text((88, exit_top + 44), "i", fill="#DDF7FF", font=font(16, True))
+    draw.text((119, exit_top + 39), "EXIT DETAILS", fill=blue, font=f_micro)
+    exit_reason = str(trade.get("exit_reason") or "Paper trade")
+    draw.text((119, exit_top + 61), exit_reason[:68], fill="#D3DDE8",
+              font=fit_font(exit_reason, 16, 520, False, 11))
+    safe_exit = position.get("safe_exit") if isinstance(position.get("safe_exit"), dict) else {}
+    safe_parts = []
+    if safe_exit.get("target_min") is not None or safe_exit.get("target_max") is not None:
+        safe_parts.append(f"Target {fmt(safe_exit.get('target_min') or 0)}–{fmt(safe_exit.get('target_max') or 0)}")
+    if safe_exit.get("stop_loss") is not None:
+        safe_parts.append(f"Stop loss {fmt(safe_exit.get('stop_loss'))}")
+    safe_line = "  ·  ".join(safe_parts) if safe_parts else f"Invested {fmt(cash_in)}   ·   Returned {fmt(cash_out)}"
+    draw.text((119, exit_top + 87), safe_line[:76], fill="#91A6B7",
+              font=fit_font(safe_line, 13, 520, False, 10))
+
+    trade_id = str(trade.get("position_id") or position.get("id") or "—")
+    draw.text((62, card_bottom - 47), f"TRADE ID  {trade_id}", fill="#7890A2", font=f_micro)
+    draw.text((658 - draw.textlength("TRADEX PAPER TRADE", font=f_micro), card_bottom - 47),
+              "TRADEX PAPER TRADE", fill=blue, font=f_micro)
+
+    # Matching footer lockup and diagonal neon rails.
+    footer_y = 1490
+    draw.line((42, footer_y + 12, 214, footer_y + 12), fill="#19D5F5", width=3)
+    draw.line((506, footer_y + 12, 678, footer_y + 12), fill="#5A3FFF", width=3)
+    draw.line((42, footer_y + 12, 58, footer_y - 2), fill="#19D5F5", width=3)
+    draw.line((662, footer_y - 2, 678, footer_y + 12), fill="#5A3FFF", width=3)
+    footer_word = "T R A D E X"
+    footer_font = font(24, True)
+    draw.text(((width - draw.textlength(footer_word, font=footer_font)) / 2, footer_y - 3),
+              footer_word, fill="#DCEBFA", font=footer_font)
+    tagline = "T R A D E   •   T R A C K   •   G R O W"
+    tagline_font = font(14)
+    draw.text(((width - draw.textlength(tagline, font=tagline_font)) / 2, footer_y + 41),
+              tagline, fill="#A9BAD0", font=tagline_font)
+
     output = io.BytesIO()
     image.save(output, format="PNG", optimize=True)
     return output.getvalue()
-
 
 def _send_telegram_photo(token: str, chat_id: str, image_bytes: bytes, caption: str) -> dict[str, Any]:
     boundary = "----TradeX" + uuid.uuid4().hex
