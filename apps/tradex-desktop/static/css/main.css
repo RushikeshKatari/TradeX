@@ -419,6 +419,7 @@ main.app-main {
   display: flex;
   align-items: center;
   gap: 16px;
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--text-muted);
 }
@@ -436,6 +437,20 @@ main.app-main {
   padding: 3px 8px;
   border-radius: 4px;
   font-size: 11px;
+}
+
+.market-wallet-balance {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 999px;
+  background: rgba(14, 116, 144, 0.14);
+  color: #7dd3fc;
+  font-size: 11px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -799,6 +814,35 @@ table.data-table tbody tr.atm-row {
   margin-bottom: 20px;
 }
 
+.pnl-market-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0 0 16px;
+  padding: 3px 1px 8px;
+  scrollbar-width: thin;
+}
+.pnl-market-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border-card);
+  border-radius: 999px;
+  padding: 8px 13px;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background .16s ease, transform .16s ease;
+}
+.pnl-market-tab:hover { color: var(--text-main); border-color: rgba(56,189,248,.55); transform: translateY(-1px); }
+.pnl-market-tab.active { color: #dff6ff; border-color: var(--primary); background: rgba(56,189,248,.14); box-shadow: 0 0 16px rgba(56,189,248,.12); }
+.pnl-market-tab-count { color: var(--text-dim); font: 700 10px 'JetBrains Mono', monospace; }
+.pnl-market-tab.active .pnl-market-tab-count { color: #7dd3fc; }
+
 .portfolio-chart-card {
   margin: 0 0 24px;
   padding: 18px 20px 14px;
@@ -848,6 +892,10 @@ table.data-table tbody tr.atm-row {
 .pair-budget-current { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin:7px 0 3px; }
 .pair-budget-number { width:145px; padding:6px 8px; border:1px solid rgba(56,189,248,.4); border-radius:7px; color:#7dd3fc; background:var(--bg-surface); font:800 17px 'JetBrains Mono',monospace; }
 .pair-budget-current span { color:var(--text-dim); font-size:10px; }
+.pair-budget-current .pair-market-wallet-balance { display:inline-flex; align-items:center; justify-content:flex-end; gap:7px; padding:6px 9px; border:1px solid rgba(56,189,248,.28); border-radius:7px; background:rgba(14,116,144,.12); white-space:nowrap; }
+.pair-budget-current .pair-market-wallet-balance > span { color:var(--text-dim); font-size:10px; font-weight:700; }
+.pair-budget-current .pair-market-wallet-balance strong { color:#7dd3fc; font:750 12px 'JetBrains Mono',monospace; }
+.pair-budget-current .pair-market-wallet-balance strong span { color:inherit; font-size:inherit; }
 .pair-budget-slider { display:block; width:100%; height:24px; margin:2px 0 5px; accent-color:#38bdf8; cursor:pointer; }
 .pair-budget-slider:disabled { opacity:.45; cursor:not-allowed; }
 .pair-lot-ratio { display:flex; align-items:center; justify-content:center; gap:4px; padding:4px 5px; border-radius:7px; background:rgba(56,189,248,.08); }

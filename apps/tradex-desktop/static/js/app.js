@@ -282,6 +282,7 @@ async function init() {
 
   try {
     cfg = await api('/api/config');
+    await loadOpenPaperPositions();
     await loadPaperAccount();
     await loadWorkloads();
     renderIndicesList();
@@ -346,6 +347,7 @@ function applyWorkloads(value) {
   });
   refreshIndexChooser();
   renderPnl();
+  renderClosedTrades();
   resetWorkloadPolling();
   window.setGoldLiquidityWorkload?.(!!tradeXWorkloads.sections.gold_liquidity);
   window.setTechnicalWorkload?.(!!tradeXWorkloads.sections.technical);
@@ -523,6 +525,8 @@ function syncPairBudgetControls(index = getSelectedPairIndex()) {
   const label = document.getElementById('pairBudgetLabel');
   const name = (cfg.indices || []).find(item => String(item.name).toUpperCase() === key)?.display_name || index || 'selected market';
   if (label) label.textContent = `Budget for ${name} (₹)`;
+  const availableLabel = document.getElementById('pairBudgetAvailableLabel');
+  if (availableLabel) availableLabel.textContent = `${name} wallet balance`;
   const slider = document.getElementById('pairBudget');
   const typed = document.getElementById('pairBudgetNumber');
   if (slider) {
@@ -958,9 +962,15 @@ function evaluateWalletAutoTrades(state) {
 
   for (const [marketName, wallet] of Object.entries(markets)) {
     const index = String(marketName || '').toUpperCase();
-    if (!wallet?.enabled || wallet.auto_entry_enabled !== true) continue;
-    const offsets = walletStrategyOffsets(wallet.strategy, wallet);
-    if (!offsets || !(Number(wallet.auto_discount) > 0)) continue;
+    if (!wallet?.enabled) continue;
+    const enabledStrategies = Array.isArray(wallet.strategies_enabled)
+      ? wallet.strategies_enabled.map(value => String(value).toLowerCase())
+      : [String(wallet.strategy || 'alpha').toLowerCase()];
+    const autoEntryStrategies = Array.isArray(wallet.auto_entry_strategies)
+      ? wallet.auto_entry_strategies.map(value => String(value).toLowerCase())
+      : (wallet.auto_entry_enabled === true ? [String(wallet.strategy || 'alpha').toLowerCase()] : []);
+    const activeStrategies = autoEntryStrategies.filter(strategy => enabledStrategies.includes(strategy));
+    if (!activeStrategies.length || !(Number(wallet.auto_discount) > 0)) continue;
     const marketRows = rows.filter(row => String(row.index || '').toUpperCase() === index && row.expiry);
     const expiries = [...new Set(marketRows.map(row => String(row.expiry)))].sort();
     if (!expiries.length) continue;
@@ -973,64 +983,71 @@ function evaluateWalletAutoTrades(state) {
     if (!(spot > 0)) continue;
     resolvedMarkets.add(index);
     const center = strikes.reduce((best, strike) => Math.abs(strike - spot) < Math.abs(best - spot) ? strike : best, strikes[0]);
-    const ce = nearestWalletStrike(center + offsets[0], strikes);
-    const pe = nearestWalletStrike(center + offsets[1], strikes);
-    const callRow = expiryRows.find(row => Number(row.strike) === ce);
-    const putRow = expiryRows.find(row => Number(row.strike) === pe);
-    const cp = Number(callRow?.call);
-    const pp = Number(putRow?.put);
-    if (!(cp > 0 && pp > 0)) continue;
     const config = (cfg.indices || []).find(item => String(item.name).toUpperCase() === index);
     const lotSize = Number(state.market_lot_sizes?.[marketName] || config?.lot_size) || (index === 'SENSEX' ? 20 : 65);
-    const callLots = 1;
-    const putLots = 1;
-    const alertKey = `${index}|${expiry}|${ce}|${pe}`;
-    eligible.add(alertKey);
-    const settings = configs[alertKey] || {};
-    const signature = JSON.stringify([wallet.strategy, wallet.auto_entry_enabled, wallet.auto_discount, wallet.auto_discount_mode,
-      wallet.take_profit, wallet.take_profit_mode, wallet.stop_loss, wallet.stop_loss_mode]);
-    const settingsChanged = settings.walletManaged !== true || settings.walletConfigSignature !== signature
-      || settings.autoEnter !== true || Number(settings.callLots) !== callLots || Number(settings.putLots) !== putLots
-      || Number(settings.lotSize) !== lotSize;
-    if (settings.walletConfigSignature && settings.walletConfigSignature !== signature) {
-      settings.autoEntryFired = false;
-      settings.autoEntryFiredAt = 0;
-      settings.autoEntryThresholdSince = 0;
-      settings.autoEntryCountdownUntil = 0;
-      settings.autoEntryBlocked = false;
-      settings.autoEntryBlockReason = '';
-      settings.autoEntryBlockNotified = false;
+    const walletBudget = getMarketPaperAvailableBalance(index);
+    for (const strategyName of activeStrategies) {
+      const offsets = walletStrategyOffsets(strategyName, wallet);
+      if (!offsets) continue;
+      const ce = nearestWalletStrike(center + offsets[0], strikes);
+      const pe = nearestWalletStrike(center + offsets[1], strikes);
+      const callRow = expiryRows.find(row => Number(row.strike) === ce);
+      const putRow = expiryRows.find(row => Number(row.strike) === pe);
+      const cp = Number(callRow?.call);
+      const pp = Number(putRow?.put);
+      if (!(cp > 0 && pp > 0)) continue;
+      const callLots = Math.floor(walletBudget / ((cp + pp) * lotSize));
+      const putLots = callLots;
+      if (callLots < 1) continue;
+      const alertKey = `${index}|${expiry}|${ce}|${pe}`;
+      eligible.add(alertKey);
+      const settings = configs[alertKey] || {};
+      const signature = JSON.stringify([strategyName, wallet.auto_discount, wallet.auto_discount_mode,
+        wallet.take_profit, wallet.take_profit_mode, wallet.stop_loss, wallet.stop_loss_mode]);
+      const settingsChanged = settings.walletManaged !== true || settings.walletConfigSignature !== signature
+        || settings.autoEnter !== true || Number(settings.callLots) !== callLots || Number(settings.putLots) !== putLots
+        || Number(settings.lotSize) !== lotSize;
+      if (settings.walletConfigSignature && settings.walletConfigSignature !== signature) {
+        settings.autoEntryFired = false;
+        settings.autoEntryFiredAt = 0;
+        settings.autoEntryThresholdSince = 0;
+        settings.autoEntryCountdownUntil = 0;
+        settings.autoEntryBlocked = false;
+        settings.autoEntryBlockReason = '';
+        settings.autoEntryBlockNotified = false;
+      }
+      Object.assign(settings, {
+        walletManaged: true,
+        walletStrategy: strategyName,
+        walletConfigSignature: signature,
+        autoEntryEnabled: true,
+        autoEnter: true,
+        alarmEnabled: false,
+        callLots,
+        putLots,
+        lotSize,
+        autoEntryDiscount: Number(wallet.auto_discount),
+        autoEntryDiscountMode: wallet.auto_discount_mode === 'amount' ? 'amount' : 'percent',
+        targetProfit: Number(wallet.take_profit) || 0,
+        targetProfitMode: wallet.take_profit_mode === 'amount' ? 'amount' : 'percent',
+        stopLoss: Number(wallet.stop_loss) || 0,
+        stopLossMode: wallet.stop_loss_mode === 'amount' ? 'amount' : 'percent',
+        walletCooldownUntil: walletTradeCooldownUntil(index),
+      });
+      configs[alertKey] = settings;
+      const currentRequired = (cp * callLots + pp * putLots) * lotSize;
+      const historyKey = `${index}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lotSize}`;
+      const requirement = observePairRequirement(historyKey, currentRequired);
+      const maxDiscount = Math.max(0, requirement.max - requirement.least);
+      if (settingsChanged) savePairAlertConfigs();
+      const marketHasOtherOpenPosition = pnlPositions.some(position =>
+        String(position.index || '').toUpperCase() === index && !hasOpenPairPosition({ index, expiry, ce, pe }));
+      if (marketHasOtherOpenPosition) continue;
+      evaluatePairAlerts(alertKey, requirement.max - currentRequired,
+        `${index} ${ce} CE / ${pe} PE · ${strategyName.toUpperCase()}`,
+        { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize,
+          maxRequiredBudget: requirement.max, maxDiscount }, true);
     }
-    Object.assign(settings, {
-      walletManaged: true,
-      walletConfigSignature: signature,
-      autoEntryEnabled: true,
-      autoEnter: true,
-      alarmEnabled: false,
-      callLots,
-      putLots,
-      lotSize,
-      autoEntryDiscount: Number(wallet.auto_discount),
-      autoEntryDiscountMode: wallet.auto_discount_mode === 'amount' ? 'amount' : 'percent',
-      targetProfit: Number(wallet.take_profit) || 0,
-      targetProfitMode: wallet.take_profit_mode === 'amount' ? 'amount' : 'percent',
-      stopLoss: Number(wallet.stop_loss) || 0,
-      stopLossMode: wallet.stop_loss_mode === 'amount' ? 'amount' : 'percent',
-      walletCooldownUntil: walletTradeCooldownUntil(index),
-    });
-    configs[alertKey] = settings;
-    const currentRequired = (cp * callLots + pp * putLots) * lotSize;
-    const historyKey = `${index}|${expiry}|${ce}|${pe}|${callLots}|${putLots}|${lotSize}`;
-    const requirement = observePairRequirement(historyKey, currentRequired);
-    const maxDiscount = Math.max(0, requirement.max - requirement.least);
-    if (settingsChanged) savePairAlertConfigs();
-    const marketHasOtherOpenPosition = pnlPositions.some(position =>
-      String(position.index || '').toUpperCase() === index && !hasOpenPairPosition({ index, expiry, ce, pe }));
-    if (marketHasOtherOpenPosition) continue;
-    evaluatePairAlerts(alertKey, requirement.max - currentRequired,
-      `${index} ${ce} CE / ${pe} PE · ${String(wallet.strategy).toUpperCase()}`,
-      { index, expiry, ce, pe, cp, pp, callLots, putLots, lotSize,
-        maxRequiredBudget: requirement.max, maxDiscount }, true);
   }
 
   let staleSettingsChanged = false;
@@ -1038,7 +1055,15 @@ function evaluateWalletAutoTrades(state) {
     if (!settings?.walletManaged) continue;
     const index = String(key.split('|')[0] || '').toUpperCase();
     const wallet = markets[index];
-    if ((!wallet?.enabled || wallet.auto_entry_enabled !== true || (resolvedMarkets.has(index) && !eligible.has(key)))
+    const strategy = String(settings.walletStrategy || '').toLowerCase();
+    const enabledStrategies = Array.isArray(wallet?.strategies_enabled)
+      ? wallet.strategies_enabled.map(value => String(value).toLowerCase())
+      : [String(wallet?.strategy || 'alpha').toLowerCase()];
+    const autoEntryStrategies = Array.isArray(wallet?.auto_entry_strategies)
+      ? wallet.auto_entry_strategies.map(value => String(value).toLowerCase())
+      : (wallet?.auto_entry_enabled === true ? [String(wallet?.strategy || 'alpha').toLowerCase()] : []);
+    if ((!wallet?.enabled || !enabledStrategies.includes(strategy) || !autoEntryStrategies.includes(strategy)
+        || (resolvedMarkets.has(index) && !eligible.has(key)))
         && settings.autoEnter) {
       settings.autoEnter = false;
       settings.autoEntryThresholdSince = 0;
@@ -1139,13 +1164,14 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
   const currentRequiredCapital = context
     ? (Number(context.cp) * Number(context.callLots) + Number(context.pp) * Number(context.putLots)) * Number(context.lotSize)
     : Number(settings.autoEntryRequired) || 0;
-  const currentAvailableCapital = Math.max(0, paperAvailableBalance());
-  // Wallet auto-entry uses the shared remaining paper balance plus this
-  // market's wallet cap. Ignore the dashboard's older per-market slider value,
-  // which can stay artificially low after another market opens a position.
+  const currentAvailableCapital = context
+    ? getMarketPaperAvailableBalance(context.index)
+    : Math.max(0, paperAvailableBalance());
+  // Each pair and wallet-managed auto-entry is funded only from its own
+  // market wallet. Activity in another market cannot change this amount.
   const currentRecommendationBudget = settings.walletManaged === true
-    ? getMarketPaperAvailableBalance(context?.index, currentAvailableCapital)
-    : getPairRecommendationBudget(currentAvailableCapital, context?.index);
+    ? getMarketPaperAvailableBalance(context?.index)
+    : getPairRecommendationBudget(context?.index);
   // Clear stale blocked status as soon as this discount is no longer active,
   // the pair is already open, or the current balance and budget can fund it.
   if (settings.autoEntryBlocked && (hasOpenPosition || !discountThresholdReached
@@ -1226,18 +1252,20 @@ function evaluatePairAlerts(alertKey, discount, label, context, live) {
       const safeExit = targetProfitAmount > 0 || stopLossAmount > 0
         ? { target_min: 0, target_max: targetProfitAmount, stop_loss: stopLossAmount }
         : null;
-      setTimeout(() => {
-        const entered = addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
+      setTimeout(async () => {
+        const entered = await addPairToPnl(encodeURIComponent(context.index), encodeURIComponent(context.expiry), context.ce, context.pe,
           context.cp, context.pp, context.callLots, context.putLots, context.lotSize, safeExit, settings.walletManaged === true);
         if (!entered) {
           settings.autoEntryFired = false;
           settings.autoEntryFiredAt = 0;
           settings.autoEntryThresholdSince = 0;
           settings.autoEntryBlocked = true;
-          const availableNow = Math.max(0, paperAvailableBalance());
+          const availableNow = context
+            ? getMarketPaperAvailableBalance(context.index)
+            : Math.max(0, paperAvailableBalance());
           const budgetNow = settings.walletManaged === true
-            ? getMarketPaperAvailableBalance(context?.index, availableNow)
-            : getPairRecommendationBudget(availableNow, context?.index);
+            ? getMarketPaperAvailableBalance(context?.index)
+            : getPairRecommendationBudget(context?.index);
           settings.autoEntryRequired = requiredCapital;
           settings.autoEntryAvailable = availableNow;
           settings.autoEntryBudget = budgetNow;
@@ -1306,10 +1334,10 @@ function adjustRecommendedPairLots(encodedKey, side, delta, recommendedCallLots,
     const callPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(callStrike))?.call) || 0;
     const putPrice = Number(rows.find(row => row.index === indexName && String(row.expiry) === expiry && Number(row.strike) === Number(putStrike))?.put) || 0;
     const lot = Number(lotSize) || 1;
-    const budget = getPairRecommendationBudget(paperAvailableBalance(), indexName);
+    const budget = getPairRecommendationBudget(indexName);
     const nextCost = (nextLots * callPrice + nextLots * putPrice) * lot;
     if (Number(delta) > 0 && callPrice > 0 && putPrice > 0 && nextCost > budget + 0.005) {
-      showToast(`That adjustment needs ₹${formatMoney(nextCost)}; the pair budget is ₹${formatMoney(budget)} based on available funds.`, 'error');
+      showToast(`That adjustment needs ₹${formatMoney(nextCost)}; the ${indexName} wallet budget is ₹${formatMoney(budget)}.`, 'error');
       return;
     }
     current.call = nextLots;
@@ -1348,7 +1376,16 @@ function getLatestExpiry(indexName, rows) {
 }
 
 function updateTerminalBalanceDisplay() {
-  syncPairBudgetControls();
+  const selectedIndex = getSelectedPairIndex();
+  syncPairBudgetControls(selectedIndex);
+  const marketName = (cfg.indices || []).find(item => String(item.name).toUpperCase() === String(selectedIndex).toUpperCase())?.display_name || selectedIndex;
+  const walletBalance = document.getElementById('marketWalletBalance');
+  if (walletBalance) {
+    walletBalance.textContent = selectedIndex
+      ? `${marketName} wallet balance · ₹${formatMoney(getMarketPaperAvailableBalance(selectedIndex))}`
+      : 'Market wallet balance —';
+    walletBalance.title = selectedIndex ? `Available funds in the ${marketName} wallet` : 'Select an active market to view its wallet balance';
+  }
   const budgetInput = document.getElementById('pairBudget');
   const typedBudget = document.getElementById('pairBudgetNumber');
   if (budgetInput) budgetInput.disabled = false;
@@ -1731,8 +1768,8 @@ function renderPairs() {
 
   const indexRows = rows.filter(x => x.index === name && (!expiry || String(x.expiry) === String(expiry)));
   const availableStrikes = Array.from(new Set(indexRows.map(r => Number(r.strike)).filter(n => n > 0))).sort((a, b) => a - b);
-  const availableFunds = Math.max(0, paperAvailableBalance());
-  const budget = getPairRecommendationBudget(availableFunds, name);
+  const availableFunds = getMarketPaperAvailableBalance(name);
+  const budget = getPairRecommendationBudget(name);
   if (isCommodity && availableStrikes.length > 1) {
     const counts = new Map();
     for (let i = 1; i < availableStrikes.length; i++) {
@@ -2086,14 +2123,15 @@ function renderPairs() {
           </button>
           <button type="button" class="btn btn-outline btn-sm"
             ${withinBudget ? '' : 'disabled'}
-            title="${withinBudget ? 'Add adjusted quantities as a paper position' : !withinAvailableFunds ? `Need ₹${formatMoney(adjustedCost)}; available balance is ₹${formatMoney(availableFunds)}` : `Need ₹${formatMoney(adjustedCost)}; entered recommendation budget is ₹${formatMoney(budget)}` }"
+            title="${withinBudget ? 'Add adjusted quantities as a paper position' : !withinAvailableFunds ? `Need ₹${formatMoney(adjustedCost)}; ${idxConfig.display_name || name} wallet available is ₹${formatMoney(availableFunds)}` : `Need ₹${formatMoney(adjustedCost)}; entered recommendation budget is ₹${formatMoney(budget)}` }"
             onclick="event.stopPropagation(); addPairToPnl('${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
             style="margin-top:6px; width:100%; max-width:160px; border-color:rgba(56,189,248,.5); color:#7dd3fc;">
             ＋ Add to Position P&amp;L
           </button>
-          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.alarmEnabled ? 'is-active' : ''}"
+          <button type="button" class="btn btn-outline btn-sm pair-alert-button ${pairAlert.alarmEnabled || pairAlert.walletManaged ? 'is-active' : ''}"
+            ${pairAlert.walletManaged ? 'disabled' : ''}
             onclick="event.stopPropagation(); openPairAlertSettings('${encodedAlertKey}', '${encodedAlertLabel}', '${encodeURIComponent(name)}', '${encodeURIComponent(expiry)}', ${ce}, ${pe}, ${cp}, ${pp}, ${callLots}, ${putLots}, ${lot})"
-            title="${pairAlert.alarmEnabled ? 'Discount alarm is on for this pair' : 'Configure a discount alarm for this pair'}">${pairAlert.alarmEnabled ? '🔔 Alarm ON' : '🔔 Pair alerts'}</button>
+            title="${pairAlert.walletManaged ? `Wallet Auto Entry enabled · max affordable equal lots ${callLots}:${putLots}` : (pairAlert.alarmEnabled ? 'Discount alarm is on for this pair' : 'Configure a discount alarm for this pair')}">${pairAlert.walletManaged ? `⚡ Auto Entry ON · ${callLots}:${putLots}` : (pairAlert.alarmEnabled ? '🔔 Alarm ON' : '🔔 Pair alerts')}</button>
           <div class="zerodha-copy-container" style="display: ${currentBrokerMode === 'zerodha' ? 'flex' : 'none'}; gap: 6px; justify-content: center; margin-top: 6px;">
             <button type="button" class="btn btn-outline"
               onclick="copyContractSymbol(event, '${encodeURIComponent(cs)}')"
@@ -2143,7 +2181,7 @@ function renderPairs() {
       const suggested = Math.ceil(minRequiredBudget / 5000) * 5000;
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 32px 20px;">
         <div style="color: #fbbf24; font-weight: 700; margin-bottom: 8px;">No pair fits the entered recommendation budget of ₹${formatMoney(budget)}</div>
-        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available paper balance: ₹${formatMoney(availableFunds)}. Recommendations are limited to available funds.</div>
+        <div style="color: var(--text-muted); font-size: 12px; margin-bottom: 16px;">At least <strong>₹${Math.round(minRequiredBudget).toLocaleString()}</strong> is needed for one lot CE + one lot PE. Available in ${esc(idxConfig.display_name || name)} wallet: ₹${formatMoney(availableFunds)}. Recommendations are limited to this market’s funds.</div>
         ${budget < minRequiredBudget && suggested <= availableFunds ? `<button class="btn btn-primary btn-sm" onclick="setBudgetPreset(${suggested})">Set recommendation budget to ₹${suggested.toLocaleString()}</button>` : ''}
       </td></tr>`;
     } else {
@@ -2740,7 +2778,7 @@ function updateQuickTradeEstimate() {
     ? `This quantity needs ₹${formatMoney(required)}; available to trade is ₹${formatMoney(Math.max(0, available))}.` : '';
 }
 
-function submitQuickTradeToPnl() {
+async function submitQuickTradeToPnl() {
   const selection = quickTradeSelection;
   if (!selection) return;
   const entryPrice = Number(document.getElementById('quickTradeEntryPrice').value);
@@ -2756,6 +2794,12 @@ function submitQuickTradeToPnl() {
     legs: [{ key: selection.side, label: selection.side === 'CE' ? 'Call' : 'Put', strike: selection.strike,
       type: selection.side, moneyness: 'QUICK ENTRY', entryPrice, lots, invested: investment, groww_url: selection.chartUrl }]
   };
+  try {
+    await reservePaperPosition(position);
+  } catch (error) {
+    showToast(`Could not enter paper trade: ${error.message}`, 'error');
+    return;
+  }
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   const label = `${selection.index} ${selection.strike} ${selection.side}`;
@@ -2771,6 +2815,9 @@ function submitQuickTradeToPnl() {
 // ==========================================================================
 let pnlPositions = JSON.parse(localStorage.getItem('tradex.pnlPositions') || '[]');
 let closedPnlTrades = [];
+let activePnlMarket = localStorage.getItem('tradex.pnlMarket') || 'ALL';
+let syncedOpenPositionIds = new Set();
+let storedOpenPositionsReconciled = false;
 const safeExitBusyPositions = new Set();
 let pnlLastMarketSignature = '';
 let pnlScrollRefreshTimer = null;
@@ -2778,6 +2825,86 @@ let pnlChainScrollPauseUntil = 0;
 const pnlFullChainCache = new Map();
 const pnlFullChainLoading = new Set();
 const PNL_CHAIN_RECENTER_COOLDOWN_MS = 60 * 60 * 1000;
+
+function enabledPnlMarkets() {
+  const configured = (cfg.indices || []).filter(item => isInstrumentActive(item.name));
+  return configured.map(item => ({
+    key: String(item.name).toUpperCase(),
+    label: item.display_name || item.name
+  }));
+}
+
+function pnlScopeMatches(positionOrTrade) {
+  const position = positionOrTrade?.position || positionOrTrade || {};
+  const market = String(position.index || '').toUpperCase();
+  if (activePnlMarket === 'ALL') return enabledPnlMarkets().some(item => item.key === market);
+  return market === activePnlMarket;
+}
+
+function renderPnlMarketTabs() {
+  const host = document.getElementById('pnlMarketTabs');
+  if (!host) return;
+  const markets = enabledPnlMarkets();
+  if (activePnlMarket !== 'ALL' && !markets.some(item => item.key === activePnlMarket)) {
+    activePnlMarket = 'ALL';
+    localStorage.setItem('tradex.pnlMarket', activePnlMarket);
+  }
+  const tabs = [{ key: 'ALL', label: 'Overall' }, ...markets];
+  host.innerHTML = tabs.map(tab => {
+    const openCount = pnlPositions.filter(position => {
+      const marketMatches = tab.key === 'ALL'
+        ? markets.some(item => item.key === String(position.index || '').toUpperCase())
+        : String(position.index || '').toUpperCase() === tab.key;
+      return marketMatches;
+    }).length;
+    const closedCount = closedPnlTrades.filter(trade => {
+      const market = String(trade.position?.index || '').toUpperCase();
+      return tab.key === 'ALL' ? markets.some(item => item.key === market) : market === tab.key;
+    }).length;
+    return `<button type="button" class="pnl-market-tab ${activePnlMarket === tab.key ? 'active' : ''}"
+      role="tab" aria-selected="${activePnlMarket === tab.key}" onclick="selectPnlMarket('${esc(tab.key)}')">
+      <span>${esc(tab.label)}</span><span class="pnl-market-tab-count">${openCount} open · ${closedCount} closed</span>
+    </button>`;
+  }).join('');
+}
+
+function selectPnlMarket(market) {
+  activePnlMarket = market;
+  localStorage.setItem('tradex.pnlMarket', market);
+  renderPnlMarketTabs();
+  renderPnl(true);
+  renderClosedTrades();
+}
+
+function applyWalletBalanceSnapshot(settings) {
+  if (!settings || typeof settings !== 'object') return;
+  walletSettings = settings;
+  const total = Number(settings.main_balance);
+  if (Number.isFinite(total)) paperAccountBalance = Math.max(0, total);
+  updateTerminalBalanceDisplay();
+}
+
+async function reservePaperPosition(position) {
+  const result = await api('/api/trades/open', { position });
+  applyWalletBalanceSnapshot(result.wallet_settings);
+  syncedOpenPositionIds.add(String(position.id));
+  return result;
+}
+
+async function syncStoredOpenPositions() {
+  if (storedOpenPositionsReconciled) return;
+  storedOpenPositionsReconciled = true;
+  const candidates = pnlPositions.filter(position => !syncedOpenPositionIds.has(String(position.id)));
+  for (const position of candidates) {
+    const positionId = String(position.id);
+    syncedOpenPositionIds.add(positionId);
+    try {
+      await reservePaperPosition(position);
+    } catch (error) {
+      console.warn(`Could not synchronize saved ${position.index || ''} position ${positionId}:`, error);
+    }
+  }
+}
 
 function updatePositionPnlExtremes(position, currentPnl) {
   const current = Number(currentPnl);
@@ -3446,6 +3573,7 @@ function renderStrategyPackPanel(p) {
 function renderPnl(force = true) {
   const host = document.getElementById('pnlPositionsGrid');
   if (!host) return;
+  renderPnlMarketTabs();
 
   if (!host.dataset.pnlScrollListener) {
     host.addEventListener('scroll', event => {
@@ -3469,8 +3597,9 @@ function renderPnl(force = true) {
     updatePnlSummary(0, 0, 0, 0);
     return;
   }
-  const visiblePositions = pnlPositions.filter(position => isInstrumentActive(position.index));
-  if (pnlPositions.length && !visiblePositions.length) {
+  const enabledPositions = pnlPositions.filter(position => isInstrumentActive(position.index));
+  const visiblePositions = enabledPositions.filter(pnlScopeMatches);
+  if (pnlPositions.length && !enabledPositions.length) {
     host.innerHTML = `<div class="card workload-disabled-card"><strong>No enabled-market positions</strong><span>Your ${pnlPositions.length} saved position${pnlPositions.length === 1 ? '' : 's'} remain stored. Turn on their instrument in Data Workloads to show them again.</span></div>`;
     updatePnlSummary(0, 0, 0, 0);
     return;
@@ -3680,7 +3809,7 @@ function renderPnl(force = true) {
     const container = document.getElementById(id);
     if (container) container.scrollTop = scrollTop;
   });
-  updatePnlSummary(totalUnrealizedPnl, totalInvested, pnlPositions.length, targetsHitCount);
+  updatePnlSummary(totalUnrealizedPnl, totalInvested, visiblePositions.length, targetsHitCount);
 
   // Center each Position PnL chain on the live spot divider at most once an
   // hour. Normal quote polling preserves the user's current scroll position.
@@ -3744,29 +3873,23 @@ function openCapitalTotal() {
 }
 
 function paperAvailableBalance() {
-  return paperAccountBalance + realizedPnlTotal() - openCapitalTotal();
+  return Math.max(0, paperAccountBalance - openCapitalTotal());
 }
 
-function getMarketPaperAvailableBalance(index, mainAvailable = paperAvailableBalance()) {
+function getMarketPaperAvailableBalance(index) {
   const marketKey = String(index || '').toUpperCase();
   const market = walletSettings?.markets?.[marketKey];
-  const globalAvailable = Math.max(0, Number(mainAvailable) || 0);
-  if (!market?.enabled) return globalAvailable;
-  const calculatedCap = Number(market.required_cap);
-  const cap = Math.max(0, Number.isFinite(calculatedCap) && calculatedCap > 0
-    ? calculatedCap : Number(market.budget_cap) || 0);
-  const marketRealized = closedPnlTrades.reduce((sum, trade) => {
-    const tradeMarket = String(trade?.position?.index || trade?.symbol || '').toUpperCase();
-    return tradeMarket === marketKey ? sum + (Number(trade.realized_pnl) || 0) : sum;
-  }, 0);
-  const marketOpenCapital = pnlPositions
-    .filter(position => String(position.index || '').toUpperCase() === marketKey)
-    .reduce((sum, position) => sum + pnlPositionInvestment(position), 0);
-  return Math.max(0, Math.min(globalAvailable, cap + marketRealized - marketOpenCapital));
+  // Preserve account-wide behavior only while the wallet settings have not
+  // loaded. Once a market wallet exists, its balance is isolated from every
+  // other market and from the main wallet's remaining cash.
+  if (!market) return Math.max(0, Number(paperAvailableBalance()) || 0);
+  // The shared backend debits entry capital from this market wallet and
+  // restores sale proceeds on exit. Do not subtract local positions again.
+  return Math.max(0, Number(market.wallet_balance ?? market.budget_cap) || 0);
 }
 
-function getPairRecommendationBudget(available = paperAvailableBalance(), index = getSelectedPairIndex()) {
-  const availableFunds = getMarketPaperAvailableBalance(index, available);
+function getPairRecommendationBudget(index = getSelectedPairIndex()) {
+  const availableFunds = getMarketPaperAvailableBalance(index);
   const budgets = readPairMarketBudgets();
   const raw = budgets[String(index || '').toUpperCase()];
   const value = Number(raw);
@@ -3776,9 +3899,25 @@ function getPairRecommendationBudget(available = paperAvailableBalance(), index 
 
 let portfolioChartRange = ['1H', '1D', '1W', '1M', 'ALL'].includes(localStorage.getItem('tradex.portfolioPnlRange'))
   ? localStorage.getItem('tradex.portfolioPnlRange') : '1D';
-let lastPortfolioUnrealized = 0;
-let portfolioPnlHistory = JSON.parse(localStorage.getItem('tradex.portfolioPnlHistory') || '[]')
-  .filter(point => Number.isFinite(Number(point.t)) && Number.isFinite(Number(point.v)));
+let lastPortfolioChartValue = 0;
+let portfolioPnlHistories = {};
+try {
+  portfolioPnlHistories = JSON.parse(localStorage.getItem('tradex.portfolioPnlHistories') || '{}') || {};
+} catch (_) { portfolioPnlHistories = {}; }
+if (!Array.isArray(portfolioPnlHistories.ALL)) {
+  try {
+    const legacyHistory = JSON.parse(localStorage.getItem('tradex.portfolioPnlHistory') || '[]');
+    portfolioPnlHistories.ALL = Array.isArray(legacyHistory) ? legacyHistory : [];
+  } catch (_) { portfolioPnlHistories.ALL = []; }
+}
+Object.keys(portfolioPnlHistories).forEach(key => {
+  portfolioPnlHistories[key] = (Array.isArray(portfolioPnlHistories[key]) ? portfolioPnlHistories[key] : [])
+    .filter(point => Number.isFinite(Number(point.t)) && Number.isFinite(Number(point.v)));
+});
+
+function savePortfolioPnlHistories() {
+  try { localStorage.setItem('tradex.portfolioPnlHistories', JSON.stringify(portfolioPnlHistories)); } catch (_) {}
+}
 
 function setPortfolioChartRange(range) {
   portfolioChartRange = range;
@@ -3786,31 +3925,33 @@ function setPortfolioChartRange(range) {
   document.querySelectorAll('[data-portfolio-range]').forEach(button => {
     button.classList.toggle('active', button.dataset.portfolioRange === range);
   });
-  renderPortfolioChart(lastPortfolioUnrealized, false);
+  renderPortfolioChart(lastPortfolioChartValue, false, activePnlMarket);
 }
 
-function renderPortfolioChart(unrealizedPnl, sample = true) {
+function renderPortfolioChart(scopedPnl, sample = true, marketKey = activePnlMarket) {
   const host = document.getElementById('portfolioPnlChart');
   if (!host) return;
   document.querySelectorAll('[data-portfolio-range]').forEach(button => {
     button.classList.toggle('active', button.dataset.portfolioRange === portfolioChartRange);
   });
-  lastPortfolioUnrealized = Number(unrealizedPnl) || 0;
-  const currentPnl = realizedPnlTotal() + lastPortfolioUnrealized;
+  lastPortfolioChartValue = Number(scopedPnl) || 0;
+  const currentPnl = lastPortfolioChartValue;
+  const historyKey = marketKey || 'ALL';
+  const history = portfolioPnlHistories[historyKey] || (portfolioPnlHistories[historyKey] = []);
   const now = Date.now();
-  const previous = portfolioPnlHistory[portfolioPnlHistory.length - 1];
+  const previous = history[history.length - 1];
   if (sample && !previous) {
-    portfolioPnlHistory.push({ t: now, v: currentPnl });
-    localStorage.setItem('tradex.portfolioPnlHistory', JSON.stringify(portfolioPnlHistory));
+    history.push({ t: now, v: currentPnl });
+    savePortfolioPnlHistories();
   } else if (sample && previous) {
     if (now - Number(previous.t) >= 60000) {
-      portfolioPnlHistory.push({ t: now, v: currentPnl });
+      history.push({ t: now, v: currentPnl });
     } else if (Math.abs(Number(previous.v) - currentPnl) >= 0.01) {
       // Keep one point per minute while retaining the freshest P&L within it.
       previous.v = currentPnl;
     }
-    if (portfolioPnlHistory.length > 60000) portfolioPnlHistory = portfolioPnlHistory.slice(-60000);
-    localStorage.setItem('tradex.portfolioPnlHistory', JSON.stringify(portfolioPnlHistory));
+    if (history.length > 60000) portfolioPnlHistories[historyKey] = history.slice(-60000);
+    savePortfolioPnlHistories();
   }
   const valueLabel = document.getElementById('portfolioChartValue');
   if (valueLabel) {
@@ -3819,7 +3960,7 @@ function renderPortfolioChart(unrealizedPnl, sample = true) {
   }
   const duration = ({ '1H': 3600000, '1D': 86400000, '1W': 604800000, '1M': 2592000000 })[portfolioChartRange];
   const cutoff = duration ? now - duration : 0;
-  let points = portfolioPnlHistory.filter(point => Number(point.t) >= cutoff);
+  let points = history.filter(point => Number(point.t) >= cutoff);
   if (!points.length) points = [{ t: now, v: currentPnl }];
   if (points.length === 1) points = [points[0], { t: now, v: Number(points[0].v) }];
   const w = 1000, h = 190, left = 12, right = 12, top = 14, bottom = 22;
@@ -3840,7 +3981,10 @@ function renderPortfolioChart(unrealizedPnl, sample = true) {
     const y = top + fraction * ySpan;
     return `<line x1="${left}" y1="${y}" x2="${w-right}" y2="${y}" stroke="rgba(148,163,184,.13)"/><text x="${left}" y="${y-3}" fill="#64748b" font-size="10">₹${formatMoney(max - fraction * span)}</text>`;
   }).join('');
-  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="Portfolio profit and loss for ${portfolioChartRange}">
+  const scopeLabel = historyKey === 'ALL'
+    ? 'Overall markets'
+    : (enabledPnlMarkets().find(item => item.key === historyKey)?.label || historyKey);
+  host.innerHTML = `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" aria-label="${esc(scopeLabel)} profit and loss for ${portfolioChartRange}">
     ${grid}<line x1="${left}" y1="${baseline}" x2="${w-right}" y2="${baseline}" stroke="rgba(148,163,184,.42)" stroke-dasharray="4 5"/>
     <path d="${path}" fill="none" stroke="${color}" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"/>
     <circle cx="${coords[coords.length-1].x}" cy="${coords[coords.length-1].y}" r="4" fill="${color}"/>
@@ -3850,37 +3994,50 @@ function renderPortfolioChart(unrealizedPnl, sample = true) {
 }
 
 function updatePnlSummary(pnl, invested, activeCount, targetsCount) {
+  const scopedOpen = pnlPositions.filter(pnlScopeMatches);
+  const scopedClosed = closedPnlTrades.filter(pnlScopeMatches);
+  const realized = scopedClosed.reduce((sum, trade) => sum + (Number(trade.realized_pnl) || 0), 0);
+  const totalPnl = realized + (Number(pnl) || 0);
   const pnlEl = document.getElementById('sumTotalPnl');
   if (pnlEl) {
-    pnlEl.textContent = `${pnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(pnl))}`;
-    pnlEl.className = `val ${pnl >= 0 ? 'call-val' : 'put-val'}`;
+    pnlEl.textContent = `${totalPnl >= 0 ? '+' : '−'}₹${formatMoney(Math.abs(totalPnl))}`;
+    pnlEl.className = `val ${totalPnl >= 0 ? 'call-val' : 'put-val'}`;
   }
   const invEl = document.getElementById('sumInvested');
-  if (invEl) invEl.textContent = `₹${formatMoney(invested)}`;
+  const scopedInvestment = scopedOpen.reduce((sum, position) => sum + pnlPositionInvestment(position), 0);
+  if (invEl) invEl.textContent = `₹${formatMoney(scopedInvestment)}`;
   const availableEl = document.getElementById('sumAvailableBalance');
   if (availableEl) {
-    const available = paperAvailableBalance();
+    const available = activePnlMarket === 'ALL'
+      ? paperAvailableBalance()
+      : getMarketPaperAvailableBalance(activePnlMarket);
     availableEl.textContent = `${available < 0 ? '−' : ''}₹${formatMoney(Math.abs(available))}`;
     availableEl.className = `val ${available < 0 ? 'put-val' : ''}`;
   }
   const countEl = document.getElementById('sumActivePositions');
-  if (countEl) countEl.textContent = activeCount;
+  if (countEl) countEl.textContent = scopedOpen.length;
   const tradesCountEl = document.getElementById('sumTradesTaken');
-  if (tradesCountEl) tradesCountEl.textContent = pnlPositions.length + closedPnlTrades.length;
+  if (tradesCountEl) tradesCountEl.textContent = scopedOpen.length + scopedClosed.length;
   const targetEl = document.getElementById('sumTargetsReached');
   if (targetEl) targetEl.textContent = targetsCount;
-  renderPortfolioChart(Number(pnl) || 0);
+  const chartTitle = document.querySelector('.portfolio-chart-heading h2');
+  if (chartTitle) chartTitle.textContent = activePnlMarket === 'ALL'
+    ? 'Overall Portfolio P&L'
+    : `${enabledPnlMarkets().find(item => item.key === activePnlMarket)?.label || activePnlMarket} P&L`;
+  renderPortfolioChart(totalPnl, true, activePnlMarket);
 }
 
 async function loadClosedTrades() {
   try {
     closedPnlTrades = await api('/api/trades/closed');
-    if (!closedPnlTrades.length && !pnlPositions.length && Array.isArray(portfolioPnlHistory) && portfolioPnlHistory.length) {
-      portfolioPnlHistory = [];
-      localStorage.setItem('tradex.portfolioPnlHistory', '[]');
+    if (!closedPnlTrades.length && !pnlPositions.length) {
+      portfolioPnlHistories = {};
+      savePortfolioPnlHistories();
+      localStorage.removeItem('tradex.portfolioPnlHistory');
     }
+    renderPnlMarketTabs();
     renderClosedTrades();
-    updatePnlSummary(0, openCapitalTotal(), pnlPositions.length, 0);
+    renderPnl(false);
     renderPairs();
   } catch (err) {
     console.error('Could not load closed trades:', err);
@@ -3891,8 +4048,10 @@ async function loadClosedTrades() {
 function renderClosedTrades() {
   const host = document.getElementById('pnlClosedTrades');
   if (!host) return;
-  if (!closedPnlTrades.length) {
-    host.innerHTML = '<div class="card" style="padding:18px; color:var(--text-muted);">No closed trades saved yet.</div>';
+  renderPnlMarketTabs();
+  const scopedTrades = closedPnlTrades.filter(pnlScopeMatches);
+  if (!scopedTrades.length) {
+    host.innerHTML = `<div class="card" style="padding:18px; color:var(--text-muted);">No closed trades saved for ${activePnlMarket === 'ALL' ? 'the selected markets' : esc(enabledPnlMarkets().find(item => item.key === activePnlMarket)?.label || activePnlMarket)} yet.</div>`;
     return;
   }
   const dayKeyIST = timestamp => {
@@ -3935,7 +4094,7 @@ function renderClosedTrades() {
     return [days ? `${days}d` : '', hours ? `${hours}h` : '', `${mins}m`].filter(Boolean).join(' ');
   };
   const groupedTrades = new Map();
-  closedPnlTrades.forEach(trade => {
+  scopedTrades.forEach(trade => {
     const day = dayKeyIST(trade.closed_at);
     if (!groupedTrades.has(day)) groupedTrades.set(day, []);
     groupedTrades.get(day).push(trade);
@@ -4007,11 +4166,14 @@ async function resetTakenTrades() {
     const response = await fetch('/api/trades/closed', { method: 'DELETE', cache: 'no-store' });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Trade history reset failed');
+    applyWalletBalanceSnapshot(result.wallet_settings);
     pnlPositions = [];
     closedPnlTrades = [];
-    portfolioPnlHistory = [];
+    syncedOpenPositionIds.clear();
+    portfolioPnlHistories = {};
     localStorage.setItem('tradex.pnlPositions', '[]');
-    localStorage.setItem('tradex.portfolioPnlHistory', '[]');
+    savePortfolioPnlHistories();
+    localStorage.removeItem('tradex.portfolioPnlHistory');
     renderPnl();
     renderClosedTrades();
     updatePnlSummary(0, 0, 0, 0);
@@ -4036,7 +4198,7 @@ async function deleteClosedTrade(encodedId) {
     });
     closedPnlTrades = closedPnlTrades.filter(trade => String(trade.position_id || trade.position?.id) !== positionId);
     renderClosedTrades();
-    updatePnlSummary(realizedPnlTotal() + lastPortfolioUnrealized, openCapitalTotal(), pnlPositions.length, 0);
+    renderPnl(false);
     renderPairs();
     showToast('Trade removed from local history.', 'success');
   } catch (err) {
@@ -4092,6 +4254,7 @@ async function exitPnlPosition(id, options = {}) {
     const result = navigator.locks?.request
       ? await navigator.locks.request(`tradex-close-${positionKey}`, closeRequest)
       : await closeRequest();
+    applyWalletBalanceSnapshot(result.wallet_settings);
     // Another dashboard tab may have closed this position first. The API
     // returns that canonical close on duplicate requests so both tabs can
     // converge without repeated "already closed" errors.
@@ -4230,7 +4393,7 @@ function populatePnlExpiries() {
   if (!expiries.length) sel.innerHTML = '<option value="">Latest available</option>';
 }
 
-function savePnlPosition() {
+async function savePnlPosition() {
   const val = id => document.getElementById(id).value.trim();
   const entrySpot = snapshotUnderlyingSpot(val('pnlIndex'));
   const item = {
@@ -4270,6 +4433,12 @@ function savePnlPosition() {
     return;
   }
 
+  try {
+    await reservePaperPosition(item);
+  } catch (error) {
+    document.getElementById('pnlFormError').textContent = `Could not reserve market funds: ${error.message}`;
+    return;
+  }
   pnlPositions.push(item);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   logActivity(`Paper trade entered: ${item.index} ${item.callStrike} CE + ${item.putStrike} PE, ${item.callLots}:${item.putLots} lots.`);
@@ -4279,7 +4448,7 @@ function savePnlPosition() {
   showToast('Options position saved!', 'success');
 }
 
-function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEntry, putEntry, callLots, putLots, lotSize, safeExit = null, walletAutoEntry = false) {
+async function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEntry, putEntry, callLots, putLots, lotSize, safeExit = null, walletAutoEntry = false) {
   const index = decodeURIComponent(encodedIndex);
   const expiry = decodeURIComponent(encodedExpiry);
   const rows = latestState?.rows || [];
@@ -4309,12 +4478,18 @@ function addPairToPnl(encodedIndex, encodedExpiry, callStrike, putStrike, callEn
   };
   const requiredCapital = pnlPositionInvestment(position);
   const available = getMarketPaperAvailableBalance(index);
-  const selectedBudget = walletAutoEntry ? available : getPairRecommendationBudget(available, index);
+  const selectedBudget = walletAutoEntry ? available : getPairRecommendationBudget(index);
   if (requiredCapital > available + 0.005 || requiredCapital > selectedBudget + 0.005) {
     showToast(`Adjusted pair needs ₹${formatMoney(requiredCapital)}; your recommendation budget is ₹${formatMoney(selectedBudget)} and available funds are ₹${formatMoney(available)}.`, 'error');
     return false;
   }
   if (safeExit && (Number(safeExit.target_max) > 0 || Number(safeExit.stop_loss) > 0)) position.safe_exit = safeExit;
+  try {
+    await reservePaperPosition(position);
+  } catch (error) {
+    showToast(`Could not enter ${index} paper trade: ${error.message}`, 'error');
+    return false;
+  }
   pnlPositions.push(position);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   const entryMode = walletAutoEntry ? 'Automated paper trade entered' : 'Paper trade entered';
@@ -4358,7 +4533,7 @@ function closeEditPnlPosition() {
   editingPnlLegs = [];
 }
 
-function saveEditedPnlPosition() {
+async function saveEditedPnlPosition() {
   const position = pnlPositions.find(item => String(item.id) === String(editingPnlPositionId));
   if (!position) return closeEditPnlPosition();
   const lotSize = Number(position.lot_size || position.units || latestState?.market_lot_sizes?.[position.index]) || 1;
@@ -4378,6 +4553,7 @@ function saveEditedPnlPosition() {
     document.getElementById('pnlEditError').textContent = `Not enough available balance. This change needs ₹${formatMoney(proposedInvestment)}; maximum for this position is ₹${formatMoney(Math.max(0, availableIncludingCurrent))}.`;
     return;
   }
+  const previousPosition = JSON.parse(JSON.stringify(position));
   edits.forEach(leg => {
     if (position.legs?.length) {
       leg.target.entryPrice = leg.entry;
@@ -4391,6 +4567,13 @@ function saveEditedPnlPosition() {
       position.putLots = leg.lots;
     }
   });
+  try {
+    await reservePaperPosition(position);
+  } catch (error) {
+    Object.assign(position, previousPosition);
+    document.getElementById('pnlEditError').textContent = `Could not update reserved trade funds: ${error.message}`;
+    return;
+  }
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   closeEditPnlPosition();
   renderPnl();
@@ -4398,7 +4581,18 @@ function saveEditedPnlPosition() {
   showToast('Position entry and lot sizes updated.', 'success');
 }
 
-function removePnlPosition(id) {
+async function removePnlPosition(id) {
+  const position = pnlPositions.find(item => String(item.id) === String(id));
+  if (!position) return;
+  try {
+    const response = await fetch(`/api/trades/open/${encodeURIComponent(String(id))}`, { method: 'DELETE', cache: 'no-store' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not release reserved funds');
+    applyWalletBalanceSnapshot(result.wallet_settings);
+  } catch (error) {
+    showToast(`Could not remove position: ${error.message}`, 'error');
+    return;
+  }
   pnlPositions = pnlPositions.filter(x => x.id !== id);
   localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
   renderPnl();
@@ -4616,13 +4810,32 @@ function fillSheetsForm() {
 
 async function loadPaperAccount() {
   try {
-    const account = await api('/api/paper-account');
+    const [account, wallets] = await Promise.all([api('/api/paper-account'), api('/api/wallet-settings')]);
     paperAccountBalance = Math.max(0, Number(account.balance) || 0);
+    applyWalletBalanceSnapshot(wallets);
+    await syncStoredOpenPositions();
     updatePnlSummary(0, 0, pnlPositions.length, 0);
     updateTerminalBalanceDisplay();
     renderPairs();
   } catch (err) {
     console.warn('Paper-trading balance could not be loaded:', err);
+  }
+}
+
+async function loadOpenPaperPositions() {
+  try {
+    const serverPositions = await api('/api/trades/open');
+    if (!Array.isArray(serverPositions)) return;
+    const byId = new Map(pnlPositions.map(position => [String(position.id), position]));
+    // The local ledger remains a migration source for positions made before
+    // open trades were stored in SQLite. Server copies are authoritative for
+    // positions created or edited after the shared ledger was introduced.
+    serverPositions.forEach(position => byId.set(String(position.id), position));
+    pnlPositions = [...byId.values()];
+    localStorage.setItem('tradex.pnlPositions', JSON.stringify(pnlPositions));
+    renderPnl();
+  } catch (error) {
+    console.warn('Open paper positions could not be loaded from the shared ledger:', error);
   }
 }
 
@@ -4650,6 +4863,7 @@ async function savePaperBalance() {
   try {
     const saved = await api('/api/paper-account', { balance });
     if (!saved.ok || Number(saved.balance) !== balance) throw new Error('The server did not confirm the new balance.');
+    applyWalletBalanceSnapshot(saved.wallet_settings);
     paperAccountBalance = Number(saved.balance);
     updatePnlSummary(0, 0, pnlPositions.length, 0);
     fillPaperBalanceSettings();
@@ -4779,7 +4993,23 @@ async function poll() {
 
     latestState = s;
     window.latestState = s;
-    if (s.wallet_settings && typeof s.wallet_settings === 'object') walletSettings = s.wallet_settings;
+    if (s.wallet_settings && typeof s.wallet_settings === 'object') {
+      const previousWalletBalance = paperAccountBalance;
+      const previousMarketBalances = Object.keys(walletSettings?.markets || {}).sort().map(name => [
+        name, Number(walletSettings.markets[name]?.wallet_balance ?? walletSettings.markets[name]?.budget_cap) || 0
+      ]);
+      walletSettings = s.wallet_settings;
+      const syncedAccountBalance = Number(s.wallet_settings.main_balance);
+      if (Number.isFinite(syncedAccountBalance)) paperAccountBalance = Math.max(0, syncedAccountBalance);
+      const currentMarketBalances = Object.keys(walletSettings?.markets || {}).sort().map(name => [
+        name, Number(walletSettings.markets[name]?.wallet_balance ?? walletSettings.markets[name]?.budget_cap) || 0
+      ]);
+      if (Math.abs(previousWalletBalance - paperAccountBalance) > 0.005
+          || JSON.stringify(previousMarketBalances) !== JSON.stringify(currentMarketBalances)) {
+        updateTerminalBalanceDisplay();
+      }
+      void syncStoredOpenPositions();
+    }
     restoreWalletCooldownsFromClosedTrades(closedPnlTrades);
     renderWalletCooldownStatus();
     applyMidpointAlertSettings(s.midpoint_alerts);

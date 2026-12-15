@@ -176,6 +176,7 @@ def _wallet_number(value: Any) -> Optional[float]:
 def _default_wallet_market() -> dict[str, Any]:
     return {
         "enabled": False, "auto_entry_enabled": False, "budget_cap": 0.0, "strategy": "alpha",
+        "strategies_enabled": ["alpha"], "auto_entry_strategies": [],
         "auto_discount": 80.0, "auto_discount_mode": "percent",
         "take_profit": 0.3, "take_profit_mode": "percent",
         "stop_loss": 0.6, "stop_loss_mode": "percent",
@@ -201,11 +202,30 @@ def _normalize_wallet_settings(data: Any) -> dict[str, Any]:
         strategy = str(raw.get("strategy", defaults["strategy"])).lower()
         if strategy not in WALLET_STRATEGIES:
             strategy = defaults["strategy"]
+        legacy_auto_entry = bool(raw.get("auto_entry_enabled", raw.get("enabled", False)))
+        raw_strategies = raw.get("strategies_enabled")
+        if isinstance(raw_strategies, list):
+            strategies_enabled = sorted({str(value).lower() for value in raw_strategies if str(value).lower() in WALLET_STRATEGIES})
+        else:
+            strategies_enabled = [strategy]
+        raw_auto_entry_strategies = raw.get("auto_entry_strategies")
+        if isinstance(raw_auto_entry_strategies, list):
+            auto_entry_strategies = sorted({str(value).lower() for value in raw_auto_entry_strategies
+                                            if str(value).lower() in WALLET_STRATEGIES and str(value).lower() in strategies_enabled})
+        else:
+            auto_entry_strategies = [strategy] if legacy_auto_entry and strategy in strategies_enabled else []
+        try:
+            wallet_balance = max(0.0, min(1_000_000_000_000_000.0, float(raw.get("wallet_balance", budget_cap))))
+        except (TypeError, ValueError):
+            wallet_balance = budget_cap
         market: dict[str, Any] = {
             "enabled": bool(raw.get("enabled", False)),
-            "auto_entry_enabled": bool(raw.get("auto_entry_enabled", raw.get("enabled", False))),
+            "auto_entry_enabled": bool(auto_entry_strategies),
             "budget_cap": budget_cap,
+            "wallet_balance": wallet_balance,
             "strategy": strategy,
+            "strategies_enabled": strategies_enabled,
+            "auto_entry_strategies": auto_entry_strategies,
         }
         for key, default in (("auto_discount", 80.0), ("take_profit", 0.3), ("stop_loss", 0.6)):
             try:
@@ -308,6 +328,19 @@ def load_telegram_settings() -> dict[str, Any]:
 
 
 telegram_settings = load_telegram_settings()
+
+
+def _parse_telegram_chat_ids(value: Any) -> list[str]:
+    """Accept one chat ID or a comma-separated destination list."""
+    values = value if isinstance(value, (list, tuple, set)) else str(value or "").split(",")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in values:
+        chat_id = str(item or "").strip()
+        if chat_id and chat_id not in seen:
+            seen.add(chat_id)
+            result.append(chat_id)
+    return result
 
 
 def save_trading_settings(data: dict[str, Any]) -> dict[str, int]:
@@ -1730,9 +1763,10 @@ def update_telegram_settings():
             updated["bot_token"] = ""
         elif str(incoming.get("bot_token", "")).strip():
             updated["bot_token"] = str(incoming["bot_token"]).strip()
-        if updated["enabled"] and not all(updated[key] for key in ("bot_token", "bot_user_id", "chat_id")):
+        if updated["enabled"] and not all((updated["bot_token"], updated["bot_user_id"], _parse_telegram_chat_ids(updated["chat_id"]))):
             return jsonify(error="Enter the bot token, bot ID or username, and trade notification chat ID before enabling trade cards."), 400
-        if updated["live_scan_updates_enabled"] and not all((updated["bot_token"], updated["bot_user_id"], updated["live_scan_chat_id"] or updated["chat_id"])):
+        live_destinations = updated["live_scan_chat_id"] or updated["chat_id"]
+        if updated["live_scan_updates_enabled"] and not all((updated["bot_token"], updated["bot_user_id"], _parse_telegram_chat_ids(live_destinations))):
             return jsonify(error="Enter the bot token, bot ID or username, and live scanning chat ID before enabling status updates."), 400
         try:
             temporary_path = TELEGRAM_SETTINGS_PATH.with_suffix(".tmp")
@@ -1788,6 +1822,23 @@ def _send_telegram_message(token: str, chat_id: str, message: str) -> dict[str, 
     return _telegram_api_request(token, "sendMessage", payload, "application/json")
 
 
+def _send_telegram_message_to_chats(token: str, chat_ids: Any, message: str) -> int:
+    destinations = _parse_telegram_chat_ids(chat_ids)
+    if not destinations:
+        raise RuntimeError("No Telegram destination chat IDs are configured.")
+    failures: list[str] = []
+    sent = 0
+    for chat_id in destinations:
+        try:
+            _send_telegram_message(token, chat_id, message)
+            sent += 1
+        except Exception as exc:
+            failures.append(f"{chat_id}: {exc}")
+    if failures:
+        raise RuntimeError(f"Telegram delivered to {sent}/{len(destinations)} chats; failed: {'; '.join(failures)}")
+    return sent
+
+
 def _notify_telegram_live_scan() -> None:
     global _last_telegram_live_scan_sent, _telegram_live_scan_started_at
     with lock:
@@ -1798,8 +1849,8 @@ def _notify_telegram_live_scan() -> None:
     if not (settings.get("live_scan_updates_enabled") and enabled and scanning):
         return
     token = str(settings.get("bot_token", ""))
-    chat_id = str(settings.get("live_scan_chat_id") or settings.get("chat_id", ""))
-    if not token or not chat_id:
+    chat_ids = settings.get("live_scan_chat_id") or settings.get("chat_id", "")
+    if not token or not _parse_telegram_chat_ids(chat_ids):
         return
     now = time.monotonic()
     interval_seconds = int(settings.get("live_scan_interval_seconds", int(settings.get("live_scan_interval_minutes", 15)) * 60))
@@ -1814,7 +1865,7 @@ def _notify_telegram_live_scan() -> None:
             return
         _last_telegram_live_scan_sent = now
     try:
-        _send_telegram_message(token, chat_id, f"TradeX: live scanning is happening. Current status: {stage}.")
+        _send_telegram_message_to_chats(token, chat_ids, f"TradeX: live scanning is happening. Current status: {stage}.")
         log_event("Live scanning status sent to Telegram")
     except Exception as exc:
         with lock:
@@ -2262,6 +2313,23 @@ def _send_telegram_photo(token: str, chat_id: str, image_bytes: bytes, caption: 
     return _telegram_api_request(token, "sendPhoto", payload, f"multipart/form-data; boundary={boundary}")
 
 
+def _send_telegram_photo_to_chats(token: str, chat_ids: Any, image_bytes: bytes, caption: str) -> int:
+    destinations = _parse_telegram_chat_ids(chat_ids)
+    if not destinations:
+        raise RuntimeError("No Telegram destination chat IDs are configured.")
+    failures: list[str] = []
+    sent = 0
+    for chat_id in destinations:
+        try:
+            _send_telegram_photo(token, chat_id, image_bytes, caption)
+            sent += 1
+        except Exception as exc:
+            failures.append(f"{chat_id}: {exc}")
+    if failures:
+        raise RuntimeError(f"Telegram delivered to {sent}/{len(destinations)} chats; failed: {'; '.join(failures)}")
+    return sent
+
+
 def _send_trade_card_to_telegram(trade: dict[str, Any], test_message: bool = False) -> str:
     with lock:
         settings = dict(telegram_settings)
@@ -2269,14 +2337,14 @@ def _send_trade_card_to_telegram(trade: dict[str, Any], test_message: bool = Fal
         return "disabled"
     token = str(settings.get("bot_token", ""))
     bot_identity = str(settings.get("bot_user_id", ""))
-    chat_id = str(settings.get("chat_id", ""))
-    if not token or not bot_identity or not chat_id:
+    chat_ids = settings.get("chat_id", "")
+    if not token or not bot_identity or not _parse_telegram_chat_ids(chat_ids):
         raise RuntimeError("Telegram bot token, bot ID or username, and chat ID are not configured.")
     bot = _telegram_get_me(token, bot_identity)
     pnl = float(trade.get("realized_pnl") or 0)
     symbol = str((trade.get("position") or {}).get("index") or "Trade")
     caption = f"{symbol} trade completed · {'+' if pnl >= 0 else '−'}{_format_telegram_inr(abs(pnl))} realized P&L"
-    _send_telegram_photo(token, chat_id, _render_trade_card(trade), caption)
+    _send_telegram_photo_to_chats(token, chat_ids, _render_trade_card(trade), caption)
     return str(bot.get("username") or bot.get("id") or "Telegram bot")
 
 
@@ -2315,8 +2383,8 @@ def send_telegram_live_update_test():
         stage = str(state.get("scan_stage") or ("Updating live market data" if scraping else "Scraping is off"))
     token = str(settings.get("bot_token", ""))
     bot_identity = str(settings.get("bot_user_id", ""))
-    chat_id = str(settings.get("live_scan_chat_id") or settings.get("chat_id", ""))
-    if not token or not bot_identity or not chat_id:
+    chat_ids = settings.get("live_scan_chat_id") or settings.get("chat_id", "")
+    if not token or not bot_identity or not _parse_telegram_chat_ids(chat_ids):
         return jsonify(error="Enter the bot token, bot username or ID, and destination chat ID first."), 400
     try:
         bot = _telegram_get_me(token, bot_identity)
@@ -2330,10 +2398,10 @@ def send_telegram_live_update_test():
             f"Periodic update interval: {interval}\n"
             f"Sent: {sent_at}"
         )
-        _send_telegram_message(token, chat_id, message)
+        sent_count = _send_telegram_message_to_chats(token, chat_ids, message)
     except Exception as exc:
         return jsonify(error=str(exc)), 502
-    return jsonify(ok=True, bot=str(bot.get("username") or bot.get("id") or "Telegram bot"))
+    return jsonify(ok=True, bot=str(bot.get("username") or bot.get("id") or "Telegram bot"), sent_to=sent_count)
 
 
 @app.get("/api/midpoint-alerts")
@@ -2364,6 +2432,7 @@ TRADES_DB_PATH = DATA_DIR / "tradex_trades.sqlite3"
 
 
 def init_trades_db() -> None:
+    global wallet_settings
     with sqlite3.connect(TRADES_DB_PATH) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS closed_trades (
             position_id TEXT PRIMARY KEY,
@@ -2374,29 +2443,86 @@ def init_trades_db() -> None:
             realized_pnl REAL NOT NULL,
             trade_json TEXT NOT NULL
         )""")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(closed_trades)").fetchall()}
+        if "balance_applied" not in columns:
+            db.execute("ALTER TABLE closed_trades ADD COLUMN balance_applied INTEGER NOT NULL DEFAULT 0")
         db.execute("""CREATE TABLE IF NOT EXISTS paper_account (
             account_id INTEGER PRIMARY KEY CHECK (account_id = 1),
             balance REAL NOT NULL DEFAULT 100000
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS wallet_open_positions (
+            position_id TEXT PRIMARY KEY,
+            market TEXT NOT NULL,
+            invested REAL NOT NULL CHECK (invested >= 0),
+            position_json TEXT NOT NULL DEFAULT '{}'
+        )""")
+        open_position_columns = {row[1] for row in db.execute("PRAGMA table_info(wallet_open_positions)").fetchall()}
+        if "position_json" not in open_position_columns:
+            db.execute("ALTER TABLE wallet_open_positions ADD COLUMN position_json TEXT NOT NULL DEFAULT '{}'")
         db.execute("INSERT OR IGNORE INTO paper_account (account_id, balance) VALUES (1, 100000)")
         if wallet_settings.get("main_balance") is not None:
             db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (wallet_settings["main_balance"],))
+        pending = db.execute(
+            "SELECT position_id, symbol, realized_pnl FROM closed_trades WHERE balance_applied = 0"
+        ).fetchall()
+        if pending:
+            pending_pnl = sum(float(row[2] or 0) for row in pending)
+            balance_row = db.execute("SELECT balance FROM paper_account WHERE account_id = 1").fetchone()
+            main_balance = max(0.0, float(balance_row[0] if balance_row else 100000.0) + pending_pnl)
+            markets = {name: dict(value) for name, value in wallet_settings["markets"].items()}
+            market_pnl: dict[str, float] = {}
+            for _, symbol, pnl in pending:
+                market_name = str(symbol or "").upper()
+                market_pnl[market_name] = market_pnl.get(market_name, 0.0) + float(pnl or 0)
+            for market_name, pnl in market_pnl.items():
+                if market_name in markets:
+                    current_cash = float(markets[market_name].get("wallet_balance", 0) or 0)
+                    markets[market_name]["wallet_balance"] = max(0.0, current_cash + pnl)
+            wallet_settings = _normalize_wallet_settings({**wallet_settings, "main_balance": main_balance, "markets": markets})
+            db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (main_balance,))
+            db.executemany("UPDATE closed_trades SET balance_applied = 1 WHERE position_id = ?",
+                           [(row[0],) for row in pending])
+            temporary_path = WALLET_SETTINGS_PATH.with_suffix(".tmp")
+            temporary_path.write_text(json.dumps({**wallet_settings, "main_balance": main_balance}, indent=2), encoding="utf-8")
+            os.replace(temporary_path, WALLET_SETTINGS_PATH)
 
 
 init_trades_db()
 
 
-def _persist_wallet_settings(settings: dict[str, Any]) -> None:
+def _persist_wallet_settings(settings: dict[str, Any], reserved_total: Optional[float] = None) -> None:
+    if reserved_total is None:
+        try:
+            with sqlite3.connect(TRADES_DB_PATH, timeout=2) as db:
+                reserved_total = float(db.execute(
+                    "SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions"
+                ).fetchone()[0])
+        except sqlite3.Error:
+            reserved_total = float(settings.get("wallet_reserved_total", 0) or 0)
+    saved_settings = {**settings, "wallet_reserved_total": float(reserved_total or 0)}
     temporary_path = WALLET_SETTINGS_PATH.with_suffix(".tmp")
-    temporary_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    temporary_path.write_text(json.dumps(saved_settings, indent=2), encoding="utf-8")
     os.replace(temporary_path, WALLET_SETTINGS_PATH)
 
 
 def _wallet_settings_with_main_balance() -> dict[str, Any]:
     with sqlite3.connect(TRADES_DB_PATH) as db:
         row = db.execute("SELECT balance FROM paper_account WHERE account_id = 1").fetchone()
+        reserved_rows = db.execute(
+            "SELECT market, SUM(invested) FROM wallet_open_positions GROUP BY market"
+        ).fetchall()
     result = {**wallet_settings, "main_balance": float(row[0]) if row else 100000.0}
     result["markets"] = {name: dict(settings) for name, settings in wallet_settings["markets"].items()}
+    reserved_by_market = {str(name): float(amount or 0) for name, amount in reserved_rows}
+    result["wallet_reserved_by_market"] = reserved_by_market
+    result["wallet_reserved_total"] = sum(reserved_by_market.values())
+    allocated_total = 0.0
+    for name, market in result["markets"].items():
+        market["reserved_capital"] = reserved_by_market.get(name, 0.0)
+        allocated_total += float(market.get("wallet_balance", 0) or 0)
+    result["main_available_balance"] = max(
+        0.0, result["main_balance"] - allocated_total - result["wallet_reserved_total"]
+    )
     rows = state.get("rows", []) if not state.get("is_cached") else []
     for name, market in result["markets"].items():
         market_rows = [item for item in rows if str(item.get("index", "")).upper() == name and item.get("expiry")]
@@ -2439,7 +2565,9 @@ def _wallet_settings_with_main_balance() -> dict[str, Any]:
         # slightly above the selected ATM offset pair. Keep modest headroom for
         # that difference and for live quote movement; order creation still
         # checks the shared available balance before opening a paper position.
-        market["required_cap"] = max(requirements.values()) * 1.10 if len(requirements) == 3 else None
+        selected_strategies = market.get("strategies_enabled", [])
+        selected_requirements = [requirements[strategy] for strategy in selected_strategies if strategy in requirements]
+        market["required_cap"] = max(selected_requirements) * 1.10 if selected_requirements else None
     return result
 
 
@@ -2462,6 +2590,14 @@ def update_wallet_settings():
     normalized = _normalize_wallet_settings({**incoming, "main_balance": main_balance})
     try:
         with lock:
+            with sqlite3.connect(TRADES_DB_PATH) as db:
+                reserved_total = float(db.execute(
+                    "SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions"
+                ).fetchone()[0])
+            total_allocated = sum(float(market.get("wallet_balance", 0) or 0)
+                                  for market in normalized["markets"].values())
+            if total_allocated + reserved_total > main_balance + 0.005:
+                return jsonify(error="Market wallet balances and open trade capital cannot exceed the main paper-wallet balance."), 400
             wallet_settings = normalized
             _persist_wallet_settings(wallet_settings)
             with sqlite3.connect(TRADES_DB_PATH) as db:
@@ -2476,6 +2612,246 @@ def update_wallet_settings():
     except OSError as exc:
         return jsonify(error=f"Could not save wallet settings: {exc}"), 500
     return jsonify(ok=True, settings=_wallet_settings_with_main_balance(), workloads=workloads)
+
+
+@app.post("/api/wallet-transfer")
+def transfer_wallet_funds():
+    """Move paper funds atomically between the main and market wallets."""
+    global wallet_settings
+    payload = request.get_json(silent=True) or {}
+    source = str(payload.get("source", "")).strip().upper()
+    target = str(payload.get("target", "")).strip().upper()
+    try:
+        amount = float(payload.get("amount"))
+    except (TypeError, ValueError):
+        return jsonify(error="Enter a valid transfer amount."), 400
+    allowed_wallets = {"MAIN", *WALLET_MARKET_NAMES}
+    if source not in allowed_wallets or target not in allowed_wallets:
+        return jsonify(error="Choose a valid source and destination wallet."), 400
+    if source == target:
+        return jsonify(error="Choose two different wallets."), 400
+    if not math.isfinite(amount) or amount <= 0 or amount > 1_000_000_000_000_000:
+        return jsonify(error="Transfer amount must be greater than ₹0."), 400
+
+    try:
+        with lock:
+            with sqlite3.connect(TRADES_DB_PATH) as db:
+                row = db.execute("SELECT balance FROM paper_account WHERE account_id = 1").fetchone()
+            main_balance = float(row[0]) if row else 100000.0
+            current = _normalize_wallet_settings(wallet_settings)
+            markets = {name: dict(value) for name, value in current["markets"].items()}
+            allocated = sum(float(market.get("wallet_balance", 0) or 0) for market in markets.values())
+            with sqlite3.connect(TRADES_DB_PATH) as db:
+                reserved = float(db.execute(
+                    "SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions"
+                ).fetchone()[0])
+            main_available = max(0.0, main_balance - allocated - reserved)
+            source_balance = main_available if source == "MAIN" else float(
+                markets[source].get("wallet_balance", 0) or 0
+            )
+            if amount > source_balance + 0.005:
+                source_label = "unallocated main-wallet balance" if source == "MAIN" else f"{source} wallet balance"
+                return jsonify(error=f"Transfer exceeds the {source_label} of ₹{source_balance:,.2f}.",
+                               source_balance=source_balance), 400
+
+            if source != "MAIN":
+                markets[source]["wallet_balance"] = max(0.0, source_balance - amount)
+            if target != "MAIN":
+                target_balance = float(markets[target].get("wallet_balance", 0) or 0)
+                markets[target]["wallet_balance"] = target_balance + amount
+
+            updated = _normalize_wallet_settings({
+                **current,
+                "main_balance": main_balance,
+                "markets": markets,
+            })
+            new_allocated = sum(float(market.get("wallet_balance", 0) or 0)
+                                for market in updated["markets"].values())
+            if new_allocated + reserved > main_balance + 0.005:
+                return jsonify(error="Market wallet balances and open trade capital cannot exceed the total paper balance."), 400
+            _persist_wallet_settings(updated)
+            wallet_settings = updated
+    except OSError as exc:
+        return jsonify(error=f"Could not save wallet transfer: {exc}"), 500
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not apply wallet transfer: {exc}"), 500
+
+    # Return the canonical snapshot, including reserved open-trade capital.
+    # The native app uses this to refresh its Main available amount and every
+    # market wallet from the same state the website reads.
+    synced_settings = _wallet_settings_with_main_balance()
+    new_main_available = float(synced_settings.get("main_available_balance", 0) or 0)
+    log_event(f"Paper funds transferred: {source} → {target}, ₹{amount:,.2f}.")
+    return jsonify(ok=True, transfer={"source": source, "target": target, "amount": amount},
+                   main_available_balance=new_main_available, settings=synced_settings)
+
+
+def _paper_position_investment(position: dict[str, Any]) -> float:
+    try:
+        lot_size = float(position.get("lot_size") or position.get("units") or 1)
+    except (TypeError, ValueError):
+        lot_size = 0
+    if not math.isfinite(lot_size) or lot_size <= 0:
+        raise ValueError("Trade has an invalid lot size.")
+    legs = position.get("legs") if isinstance(position.get("legs"), list) else []
+    if not legs:
+        legs = []
+        for side, strike_key, entry_key, lots_key in (
+            ("CE", "callStrike", "callEntry", "callLots"),
+            ("PE", "putStrike", "putEntry", "putLots"),
+        ):
+            if position.get(strike_key):
+                legs.append({"type": side, "strike": position.get(strike_key),
+                             "entryPrice": position.get(entry_key), "lots": position.get(lots_key)})
+    if not legs:
+        raise ValueError("Trade must contain at least one option leg.")
+    invested = 0.0
+    for leg in legs:
+        try:
+            entry = float(leg.get("entryPrice", leg.get("entry_price", leg.get("entry", 0))))
+            lots = float(leg.get("lots", 0))
+        except (TypeError, ValueError):
+            raise ValueError("Trade has an invalid entry price or lot count.")
+        if not math.isfinite(entry) or entry <= 0 or not math.isfinite(lots) or lots <= 0:
+            raise ValueError("Trade has an invalid entry price or lot count.")
+        invested += entry * lots * lot_size
+    if not math.isfinite(invested) or invested <= 0:
+        raise ValueError("Trade investment must be greater than ₹0.")
+    return invested
+
+
+@app.post("/api/trades/open")
+def reserve_open_paper_trade():
+    """Reserve entry capital in its market wallet; retries are idempotent."""
+    global wallet_settings
+    payload = request.get_json(silent=True) or {}
+    position = payload.get("position")
+    if not isinstance(position, dict):
+        return jsonify(error="An open paper-trade position is required."), 400
+    position_id = str(position.get("id", "")).strip()
+    market_name = str(position.get("index", "")).strip().upper()
+    if not position_id or market_name not in WALLET_MARKET_NAMES:
+        return jsonify(error="The position id or market is invalid."), 400
+    try:
+        invested = _paper_position_investment(position)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    try:
+        with lock, sqlite3.connect(TRADES_DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM closed_trades WHERE position_id = ?", (position_id,)).fetchone():
+                db.rollback()
+                return jsonify(error="This position has already been closed."), 409
+            existing = db.execute(
+                "SELECT market, invested FROM wallet_open_positions WHERE position_id = ?", (position_id,)
+            ).fetchone()
+            current = _normalize_wallet_settings(wallet_settings)
+            markets = {name: dict(value) for name, value in current["markets"].items()}
+            market = markets[market_name]
+            wallet_cash = float(market.get("wallet_balance", 0) or 0)
+            previous_invested = 0.0
+            if existing:
+                if str(existing[0]) != market_name:
+                    db.rollback()
+                    return jsonify(error="An open position cannot be moved between market wallets."), 409
+                previous_invested = float(existing[1])
+            additional_capital = invested - previous_invested
+            if additional_capital > wallet_cash + 0.005:
+                db.rollback()
+                return jsonify(error=f"Insufficient {market_name} wallet funds. Available ₹{wallet_cash:,.2f}; required ₹{invested:,.2f}.",
+                               available_balance=wallet_cash, required_capital=invested), 400
+            market["wallet_balance"] = max(0.0, wallet_cash - additional_capital)
+            updated = _normalize_wallet_settings({**current, "markets": markets})
+            if existing:
+                db.execute("UPDATE wallet_open_positions SET invested = ?, position_json = ? WHERE position_id = ?",
+                           (invested, json.dumps(position, ensure_ascii=False), position_id))
+            else:
+                db.execute("INSERT INTO wallet_open_positions (position_id, market, invested, position_json) VALUES (?, ?, ?, ?)",
+                           (position_id, market_name, invested, json.dumps(position, ensure_ascii=False)))
+            wallet_settings = updated
+            persisted = {**updated, "main_balance": current.get("main_balance")}
+            reserved_total = float(db.execute("SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions").fetchone()[0])
+            _persist_wallet_settings(persisted, reserved_total)
+            db.commit()
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not reserve trade funds: {exc}"), 500
+
+    return jsonify(ok=True, duplicate=bool(existing), invested=invested,
+                   wallet_settings=_wallet_settings_with_main_balance())
+
+
+@app.get("/api/trades/open")
+def get_open_paper_trades():
+    with sqlite3.connect(TRADES_DB_PATH) as db:
+        rows = db.execute(
+            "SELECT position_json FROM wallet_open_positions ORDER BY rowid"
+        ).fetchall()
+    positions = []
+    for (raw_position,) in rows:
+        try:
+            position = json.loads(raw_position)
+            if isinstance(position, dict) and position.get("id") is not None:
+                positions.append(position)
+        except (TypeError, ValueError):
+            continue
+    return jsonify(positions)
+
+
+@app.delete("/api/trades/open/<position_id>")
+def release_open_paper_trade(position_id: str):
+    """Release reserved entry funds when a position card is removed without exit."""
+    global wallet_settings
+    try:
+        with lock, sqlite3.connect(TRADES_DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT market, invested FROM wallet_open_positions WHERE position_id = ?", (position_id,)
+            ).fetchone()
+            if not row:
+                db.rollback()
+                return jsonify(ok=True, already_released=True,
+                               wallet_settings=_wallet_settings_with_main_balance())
+            market_name, invested = str(row[0]), float(row[1])
+            current = _normalize_wallet_settings(wallet_settings)
+            markets = {name: dict(value) for name, value in current["markets"].items()}
+            markets[market_name]["wallet_balance"] = float(markets[market_name].get("wallet_balance", 0) or 0) + invested
+            updated = _normalize_wallet_settings({**current, "markets": markets})
+            db.execute("DELETE FROM wallet_open_positions WHERE position_id = ?", (position_id,))
+            wallet_settings = updated
+            reserved_total = float(db.execute("SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions").fetchone()[0])
+            _persist_wallet_settings({**updated, "main_balance": current.get("main_balance")}, reserved_total)
+            db.commit()
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not release reserved trade funds: {exc}"), 500
+    return jsonify(ok=True, wallet_settings=_wallet_settings_with_main_balance())
+
+
+@app.delete("/api/trades/open")
+def release_all_open_paper_trades():
+    """Release each open position's reserved funds when resetting the paper ledger."""
+    global wallet_settings
+    try:
+        with lock, sqlite3.connect(TRADES_DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT market, SUM(invested) FROM wallet_open_positions GROUP BY market"
+            ).fetchall()
+            current = _normalize_wallet_settings(wallet_settings)
+            markets = {name: dict(value) for name, value in current["markets"].items()}
+            for market_name, invested in rows:
+                if market_name in markets:
+                    markets[market_name]["wallet_balance"] = float(
+                        markets[market_name].get("wallet_balance", 0) or 0
+                    ) + float(invested or 0)
+            updated = _normalize_wallet_settings({**current, "markets": markets})
+            db.execute("DELETE FROM wallet_open_positions")
+            wallet_settings = updated
+            _persist_wallet_settings({**updated, "main_balance": current.get("main_balance")}, 0.0)
+            db.commit()
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not reset open paper trades: {exc}"), 500
+    return jsonify(ok=True, wallet_settings=_wallet_settings_with_main_balance())
 
 
 @app.get("/api/paper-account")
@@ -2495,15 +2871,23 @@ def save_paper_account():
         return jsonify(error="Enter a valid paper-trading balance."), 400
     if not math.isfinite(balance) or balance < 0 or balance > 1_000_000_000_000_000:
         return jsonify(error="Balance must be between ₹0 and ₹1,000,000,000,000,000."), 400
-    with sqlite3.connect(TRADES_DB_PATH) as db:
-        db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (balance,))
     with lock:
-        wallet_settings = {**wallet_settings, "main_balance": balance}
+        normalized = _normalize_wallet_settings(wallet_settings)
+        allocated = sum(float(market.get("wallet_balance", 0) or 0)
+                        for market in normalized["markets"].values())
+        with sqlite3.connect(TRADES_DB_PATH) as db:
+            reserved = float(db.execute(
+                "SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions"
+            ).fetchone()[0])
+            if allocated + reserved > balance + 0.005:
+                return jsonify(error="New balance cannot be lower than market funds plus capital reserved in open trades."), 400
+            db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (balance,))
+        wallet_settings = {**normalized, "main_balance": balance}
         try:
             _persist_wallet_settings(wallet_settings)
         except OSError as exc:
-            log_event(f"Could not persist main wallet balance: {exc}", "error")
-    return jsonify(ok=True, balance=balance)
+            return jsonify(error=f"Could not save main balance: {exc}"), 500
+    return jsonify(ok=True, balance=balance, wallet_settings=_wallet_settings_with_main_balance())
 
 
 @app.get("/api/trades/closed")
@@ -2526,13 +2910,35 @@ def delete_closed_trade(position_id: str):
 
 @app.delete("/api/trades/closed")
 def clear_closed_trades():
-    with sqlite3.connect(TRADES_DB_PATH) as db:
-        cursor = db.execute("DELETE FROM closed_trades")
-    return jsonify(ok=True, deleted=cursor.rowcount)
+    global wallet_settings
+    try:
+        with lock, sqlite3.connect(TRADES_DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(
+                "SELECT market, SUM(invested) FROM wallet_open_positions GROUP BY market"
+            ).fetchall()
+            current = _normalize_wallet_settings(wallet_settings)
+            markets = {name: dict(value) for name, value in current["markets"].items()}
+            for market_name, invested in rows:
+                if market_name in markets:
+                    markets[market_name]["wallet_balance"] = float(
+                        markets[market_name].get("wallet_balance", 0) or 0
+                    ) + float(invested or 0)
+            updated = _normalize_wallet_settings({**current, "markets": markets})
+            db.execute("DELETE FROM wallet_open_positions")
+            cursor = db.execute("DELETE FROM closed_trades")
+            wallet_settings = updated
+            _persist_wallet_settings({**updated, "main_balance": current.get("main_balance")}, 0.0)
+            db.commit()
+            deleted = cursor.rowcount
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not reset local paper trades: {exc}"), 500
+    return jsonify(ok=True, deleted=deleted, wallet_settings=_wallet_settings_with_main_balance())
 
 
 @app.post("/api/trades/closed")
 def save_closed_trade():
+    global wallet_settings
     trade = request.get_json() or {}
     position_id = str(trade.get("position_id", "")).strip()
     if not position_id or not isinstance(trade.get("position"), dict):
@@ -2546,27 +2952,62 @@ def save_closed_trade():
     trade["position_id"] = position_id
     trade["realized_pnl"] = realized_pnl
     position = trade["position"]
+    market_name = str(position.get("index", "")).strip().upper()
     try:
-        with sqlite3.connect(TRADES_DB_PATH) as db:
+        with lock, sqlite3.connect(TRADES_DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing_close = db.execute(
+                "SELECT trade_json FROM closed_trades WHERE position_id = ?", (position_id,)
+            ).fetchone()
+            if existing_close:
+                db.rollback()
+                return jsonify(ok=True, trade=json.loads(existing_close[0]), already_closed=True)
+
+            reservation = db.execute(
+                "SELECT market, invested FROM wallet_open_positions WHERE position_id = ?", (position_id,)
+            ).fetchone()
+            current = _normalize_wallet_settings(wallet_settings)
+            markets = {name: dict(value) for name, value in current["markets"].items()}
+            main_row = db.execute("SELECT balance FROM paper_account WHERE account_id = 1").fetchone()
+            main_balance = float(main_row[0]) if main_row else 100000.0
+            if market_name in markets:
+                market_cash = float(markets[market_name].get("wallet_balance", 0) or 0)
+                if reservation:
+                    reserved_market, invested = str(reservation[0]), float(reservation[1])
+                    if reserved_market != market_name:
+                        db.rollback()
+                        return jsonify(error="The open trade reservation does not match this market."), 409
+                    fallback_lot_size = float(position.get("lot_size") or position.get("units") or 1)
+                    returned = sum(
+                        (float(leg.get("exit_price", 0) or 0)
+                         * float(leg.get("lots", 0) or 0)
+                         * float(leg.get("lotSize") or fallback_lot_size))
+                        for leg in (trade.get("exit_legs") or [])
+                    )
+                    if returned <= 0:
+                        returned = invested + realized_pnl
+                    markets[market_name]["wallet_balance"] = max(0.0, market_cash + returned)
+                    db.execute("DELETE FROM wallet_open_positions WHERE position_id = ?", (position_id,))
+                else:
+                    # Older saved positions predate server-side reservations.
+                    # Apply their net P&L once while retaining the prior
+                    # allocation model for their already-funded entry amount.
+                    markets[market_name]["wallet_balance"] = max(0.0, market_cash + realized_pnl)
+
+            main_balance = max(0.0, main_balance + realized_pnl)
+            db.execute("UPDATE paper_account SET balance = ? WHERE account_id = 1", (main_balance,))
             db.execute("""INSERT INTO closed_trades
-                (position_id, closed_at, symbol, strategy, expiry, realized_pnl, trade_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (position_id, closed_at, symbol, strategy, expiry, realized_pnl, trade_json, balance_applied)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1)""",
                 (position_id, trade["closed_at"], str(position.get("index", "")),
                  str(position.get("strategy", "")), str(position.get("expiry", "")),
                  realized_pnl, json.dumps(trade, ensure_ascii=False)))
-    except sqlite3.IntegrityError:
-        # Safe exits can be evaluated by more than one open dashboard tab at
-        # once. The first close is authoritative; return it to later callers
-        # so they can reconcile their stale in-memory position without
-        # retrying or emitting duplicate exit errors/notifications.
-        with sqlite3.connect(TRADES_DB_PATH) as db:
-            row = db.execute(
-                "SELECT trade_json FROM closed_trades WHERE position_id = ?",
-                (position_id,),
-            ).fetchone()
-        if row:
-            return jsonify(ok=True, trade=json.loads(row[0]), already_closed=True)
-        return jsonify(error="Could not confirm the saved trade exit."), 500
+            wallet_settings = _normalize_wallet_settings({**current, "main_balance": main_balance, "markets": markets})
+            reserved_total = float(db.execute("SELECT COALESCE(SUM(invested), 0) FROM wallet_open_positions").fetchone()[0])
+            _persist_wallet_settings(wallet_settings, reserved_total)
+            db.commit()
+    except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+        return jsonify(error=f"Could not close paper trade and sync wallet balances: {exc}"), 500
     with lock:
         telegram_enabled = bool(telegram_settings.get("enabled"))
     if telegram_enabled:
@@ -2576,7 +3017,7 @@ def save_closed_trade():
             name="telegram-trade-card",
             daemon=True,
         ).start()
-    return jsonify(ok=True, trade=trade)
+    return jsonify(ok=True, trade=trade, wallet_settings=_wallet_settings_with_main_balance())
 
 
 def save_last_snapshot(rows: list[dict[str, Any]], underlying_prices: dict[str, Any], timestamp: str,

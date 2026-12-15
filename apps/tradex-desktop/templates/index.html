@@ -128,6 +128,7 @@
         </div>
         <div class="index-info">
           <span id="indexSpotDisplay" class="index-spot">—</span>
+          <span id="marketWalletBalance" class="market-wallet-balance" aria-live="polite">Wallet balance —</span>
           <span id="indexRuleBadge" class="index-rule-badge">NIFTY 50-pt Center Rule</span>
         </div>
       </section>
@@ -148,9 +149,9 @@
           <div class="pair-finder-controls">
             <div class="pair-budget-control">
               <label id="pairBudgetLabel" for="pairBudgetNumber">Budget for selected market (₹)</label>
-              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="0" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span>Available ₹<span id="pairBudgetMaximum">0.00</span></span></div>
+              <div class="pair-budget-current"><input id="pairBudgetNumber" class="pair-budget-number" type="number" min="0" step="100" value="0" oninput="setPairBudgetCustom(this)" aria-label="Type pair recommendation budget"><span class="pair-market-wallet-balance"><span id="pairBudgetAvailableLabel">Selected market wallet balance</span><strong>₹<span id="pairBudgetMaximum">0.00</span></strong></span></div>
               <input id="pairBudget" class="pair-budget-slider" type="range" min="0" max="1" step="any" value="0" oninput="setPairBudgetCustom(this)" aria-label="Adjust pair recommendation budget">
-              <div class="form-hint">Each market keeps its own recommendation budget. Trades also stay within your available paper balance.</div>
+              <div class="form-hint">Recommendations and trades use this market’s wallet only. Other market balances are kept separate.</div>
             </div>
             <div class="pair-sort-control">
               <label for="pairSortFilter">Filter</label>
@@ -251,10 +252,12 @@
 
     <div id="panel-pnl" class="tab-panel">
 
+      <section id="pnlMarketTabs" class="pnl-market-tabs" role="tablist" aria-label="P&amp;L market views"></section>
+
       <!-- Summary Bar -->
       <section class="pnl-summary-bar">
         <div class="summary-card">
-          <span class="title">Net Unrealized P&amp;L</span>
+          <span class="title">Realized + Unrealized P&amp;L</span>
           <span class="val call-val" id="sumTotalPnl">+₹0.00</span>
         </div>
         <div class="summary-card">
@@ -867,7 +870,7 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="/static/js/app.js?v=2.64"></script>
+  <script src="/static/js/app.js?v=2.66"></script>
   <script src="/static/js/chart.js?v=3.5"></script>
   <script src="/static/js/gold_liquidity.js?v=1.7"></script>
 </body>

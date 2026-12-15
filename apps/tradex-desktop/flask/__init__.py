@@ -245,7 +245,13 @@ class _Request:
         self.method = method
         self.path = path
 
-    def get_json(self, force=False):
+    def get_json(self, force=False, silent=False):
+        """Return parsed request JSON with Flask-compatible silent handling.
+
+        This bundled shim parses JSON in ``Flask.__call__`` before dispatching
+        the route. Accept ``silent`` because application handlers use the
+        standard Flask ``request.get_json(silent=True)`` interface.
+        """
         return self._json if self._json is not None else {}
 
 
